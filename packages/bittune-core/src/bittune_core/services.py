@@ -14,8 +14,9 @@ import uuid
 from typing import Any
 
 from bittune_core.adapters import inspect_image_cli, require_adapter
+from bittune_core.inspect import probe_gpu_processes
 from bittune_core.contracts import ContractError
-from bittune_core.plans import model_path_in_container, resolve_image, resolve_model_snapshot, validate_plan
+from bittune_core.plans import image_reference, model_path_in_container, resolve_image, resolve_model_snapshot, validate_plan
 from bittune_core.process import run_command, wait_interval
 from bittune_core.runs import ManagedRun
 from bittune_core.store import CoreStore, utc_now
@@ -80,7 +81,7 @@ def _start(params: dict[str, Any], store: CoreStore, run: ManagedRun, cancellati
     if image is None:
         raise ContractError(
             "image_missing",
-            f"本地没有镜像 {runtime_spec['image_repository']}@{runtime_spec['image_digest']}。",
+            f"本地没有镜像 {image_reference(runtime_spec)}。",
             remediation="Core 不隐式拉取镜像；用 Bash 执行 docker pull 后重试。",
         )
     mount = resolve_model_snapshot(model_ref["model_id"], model_ref["revision"], model_ref.get("local_path"), cancellation)
@@ -94,7 +95,8 @@ def _start(params: dict[str, Any], store: CoreStore, run: ManagedRun, cancellati
     run.progress("读取所选镜像的 CLI 能力…")
     cli = inspect_image_cli(runtime_spec["runtime_kind"], lambda args, timeout_seconds=60: run_command(args, timeout_seconds=timeout_seconds, cancellation=cancellation), image["run_reference"])
     run.artifact(f"{runtime_spec['runtime_kind']}-cli-profile", cli["diagnostics"][-64_000:])
-    engine_args = adapter.compile_engine_args(serving_spec, cli["flags"])
+    warnings: list[str] = []
+    engine_args = adapter.compile_engine_args(serving_spec, cli["flags"], warnings=warnings)
 
     service_id = f"service-{uuid.uuid4()}"
     container_name = f"bittune-{service_id}"
@@ -111,6 +113,11 @@ def _start(params: dict[str, Any], store: CoreStore, run: ManagedRun, cancellati
         launch=adapter.launch_args(model_path_in_container(mount), model_ref["model_id"], engine_args),
     )
     run.progress(f"启动受管 {runtime_spec['runtime_kind']} 容器 {container_name}…")
+    if task_scope is not None and task_scope.document.get("require_idle_gpu"):
+        activity = probe_gpu_processes(cancellation, serving_spec.get("gpu_device_ids"))
+        run.artifact("pre-start-gpu-processes", activity["raw"])
+        if activity["busy"]:
+            raise ContractError("resource_busy", "所选GPU仍有计算进程，未启动新容器；等待空闲后再明确执行。")
     started = run_command(layout, timeout_seconds=120, max_bytes=1024 * 1024, cancellation=cancellation)
     run.artifact("docker-run", f"$ {' '.join(layout)}\n{started['stdout']}\n{started['stderr']}")
     if started["exit_code"] != 0:
@@ -188,7 +195,7 @@ def _start(params: dict[str, Any], store: CoreStore, run: ManagedRun, cancellati
         run.progress("跳过 Ready 等待（ready_timeout_seconds=0）。")
 
     summary = f"受管 {runtime_spec['runtime_kind']} 服务 {service_id} 已{' Ready' if ready_timeout > 0 else ' 启动'}（endpoint {service['endpoint']}）。"
-    return run.success(summary, {"service": service})
+    return run.success(summary, {"service": service}, warnings)
 
 
 def _require_managed_row(store: CoreStore, service_id: str) -> dict[str, Any]:
@@ -267,12 +274,17 @@ def _recover(service: dict[str, Any], store: CoreStore, run: ManagedRun, cancell
         port = _loopback_port(inspection)
         service["endpoint"] = f"http://127.0.0.1:{port}"
         service["port"] = port
+        # Docker running and an API-ready model are different observations.
+        # Reuse the startup probe without restarting or generating tokens.
+        _, ready, _ = _wait_ready(service, 1, run, cancellation)
+        if ready:
+            service["observed_state"] = "ready"
     else:
         warnings = [f"容器 {container_id} 当前未运行（{inspection.get('status')}）；本地记录已与真实状态对齐。若需服务，请检查日志后用 frozen plan 重新 start。"]
         store.put_service_instance(service, run.run_id)
         return run.success(f"服务 {service_id} 已与真实容器状态对齐（{inspection['status']}）。", {"service": service}, warnings)
     store.put_service_instance(service, run.run_id)
-    return run.success(f"服务 {service_id} 已恢复对齐（{inspection['status']}，endpoint {service['endpoint']}）。", {"service": service})
+    return run.success(f"服务 {service_id} 已恢复对齐（{service['observed_state']}，endpoint {service['endpoint']}）。", {"service": service})
 
 
 def _docker_run_args(*, runtime_kind: str, container_name: str, service_id: str, plan_id: str, gpu_args: list[str], mount_root: str, entrypoint: str | None, image: str, entrypoint_args: list[str], launch: list[str]) -> list[str]:

@@ -163,4 +163,3 @@ export function submitEvidence(evidence: EvidenceRecord, submitter: EvidenceSubm
 	if (!filename) return Promise.resolve(undefined);
 	return enqueueIngest(filename, submitter);
 }
-

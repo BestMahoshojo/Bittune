@@ -8,8 +8,6 @@ Markdown Artifact. Success, failure, cancellation and no-gain are all
 expressible: measured numbers must come from claims; anything else stays in
 the narrative and is never rendered as a measured metric.
 
-Optional predicted_claims read Cloud recommendation Artifacts by candidate_id
-and never accept handwritten values.
 """
 
 import json
@@ -19,23 +17,13 @@ from typing import Any
 
 from bittune_core.measurement import CONTRACT
 from bittune_core.contracts import (
-    COMPLETED_REQUEST_RATIO_MIN,
     PD_CLAIM_METRICS,
-    PREDICTED_CLAIM_METRIC_MAP,
-    PREDICTED_SOURCE_KINDS,
     SUITE_CLAIM_METRICS,
     ContractError,
     claimable,
 )
 from bittune_core.runs import ManagedRun
 from bittune_core.store import CoreStore, utc_now
-
-_PREDICTED_LABELS = {
-    "mean_ttft_ms": "首 token 时延",
-    "output_tokens_per_second": "输出吞吐",
-    "mean_tpot_ms": "每 token 时延",
-    "completed_request_ratio": "完成率",
-}
 
 _METRIC_UNITS: dict[str, str] = {
     "requests_per_second": "req/s",
@@ -87,21 +75,17 @@ def write_report(params: dict[str, Any], context: dict[str, Any]) -> dict[str, A
                 )
         rendered_claims = _render_claims(store, claims_input)
 
-        predicted_input = params.get("predicted_claims") if isinstance(params.get("predicted_claims"), list) else []
-        referenced_artifact_ids = {item for item in (references_input.get("artifact_ids") or []) if isinstance(item, str)}
-        rendered_predicted = _render_predicted_claims(store, predicted_input, referenced_artifact_ids)
         referenced_suite_ids = {item for item in (references_input.get("suite_result_ids") or []) if isinstance(item, str)}
         referenced_pd_ids = {item for item in (references_input.get("pd_estimate_ids") or []) if isinstance(item, str)}
         rendered_suite = _render_suite_claims(store, params.get("suite_claims") if isinstance(params.get("suite_claims"), list) else [], referenced_suite_ids)
         rendered_pd = _render_pd_claims(store, params.get("pd_claims") if isinstance(params.get("pd_claims"), list) else [], referenced_pd_ids)
-        verify_rendered(coverage, dict(metric_claims=rendered_claims, suite_claims=rendered_suite, predicted_claims=rendered_predicted, pd_claims=rendered_pd))
+        verify_rendered(coverage, dict(metric_claims=rendered_claims, suite_claims=rendered_suite, pd_claims=rendered_pd))
 
         markdown = _render_markdown(
-            title, scope, narrative, conclusion, resolved_references, rendered_claims, rendered_predicted, rendered_suite, rendered_pd
+            title, scope, narrative, conclusion, resolved_references, rendered_claims, rendered_suite, rendered_pd
         )
         markdown += coverage_markdown(coverage)
-        artifact_ref = run.artifact("report", markdown, "text/markdown")
-
+        details_ref = run.artifact("report-details", markdown, "text/markdown")
         report_id = f"report-{uuid.uuid4()}"
         payload: dict[str, Any] = {
             "schema_version": 1,
@@ -112,14 +96,16 @@ def write_report(params: dict[str, Any], context: dict[str, Any]) -> dict[str, A
             "conclusion": conclusion,
             "references": resolved_references,
             "metric_claims": rendered_claims,
-            "predicted_claims": rendered_predicted,
             "suite_claims": rendered_suite,
             "pd_claims": rendered_pd,
             "coverage": coverage,
-            "artifact_ids": [artifact_ref["artifact_id"]],
+            "artifact_ids": [],
             "created_at": utc_now(),
             "provenance": "derived",
         }
+        from bittune_core.report_reading import reading_markdown
+        artifact_ref = run.artifact("report", reading_markdown(payload), "text/markdown")
+        payload["artifact_ids"] = [artifact_ref["artifact_id"], details_ref["artifact_id"]]
         store.put_report(payload, run.run_id)
         return run.success(f"Report {report_id} 已写入，Markdown Artifact {artifact_ref['artifact_id']}。", {"report": payload})
 
@@ -329,101 +315,6 @@ def _metric_display(metric: str, value: float) -> tuple[str, str]:
     return f"{value:.4g}", unit
 
 
-def _render_predicted_claims(
-    store: CoreStore, claims_input: list[Any], referenced_artifact_ids: set[str]
-) -> list[dict[str, Any]]:
-    rendered: list[dict[str, Any]] = []
-    for claim in claims_input:
-        if not isinstance(claim, dict):
-            raise ContractError("invalid_input", "predicted_claims 每项必须是对象。", {})
-        extra = set(claim) - {"artifact_id", "candidate_id", "metric", "label"}
-        if extra or "value" in claim or "predicted_value" in claim:
-            raise ContractError(
-                "invalid_predicted_claim",
-                "predicted_claims 禁止手填数字。",
-                {"unknown": sorted(extra)},
-            )
-        artifact_id = claim.get("artifact_id")
-        candidate_id = claim.get("candidate_id")
-        metric = claim.get("metric")
-        if not isinstance(artifact_id, str) or not artifact_id:
-            raise ContractError("invalid_predicted_claim", "predicted_claims 需要 artifact_id。", {})
-        if not isinstance(candidate_id, str) or not candidate_id:
-            raise ContractError("invalid_predicted_claim", "predicted_claims 需要 candidate_id。", {"artifact_id": artifact_id})
-        if not isinstance(metric, str) or not metric:
-            raise ContractError("invalid_predicted_claim", "predicted_claims 需要 metric。", {"candidate_id": candidate_id})
-        if artifact_id not in referenced_artifact_ids:
-            raise ContractError(
-                "invalid_predicted_claim",
-                "predicted_claims 的 Artifact 必须同时出现在 references.artifact_ids。",
-                {"artifact_id": artifact_id},
-            )
-        if metric in {"wall_time_ms", "gpu_hours", "mean_itl_ms"}:
-            raise ContractError(
-                "invalid_predicted_claim",
-                f"指标 {metric} 禁止进入预测列。",
-                {"metric": metric},
-            )
-        mapped = PREDICTED_CLAIM_METRIC_MAP.get(metric)
-        if mapped is None:
-            raise ContractError("invalid_predicted_claim", f"指标 {metric} 不是允许的预测列。", {"metric": metric})
-        excerpt = store.read_artifact_excerpt(artifact_id, max_bytes=65536)
-        if excerpt["label"] != "cloud-recommendation":
-            raise ContractError(
-                "invalid_predicted_claim",
-                "predicted_claims 只能引用 cloud-recommendation Artifact。",
-                {"artifact_id": artifact_id, "label": excerpt["label"]},
-            )
-        body_text = store.read_artifact_text(artifact_id)["text"] if excerpt["truncated"] else excerpt["text"]
-        try:
-            body = json.loads(body_text)
-        except json.JSONDecodeError:
-            raise ContractError("invalid_predicted_claim", "推荐 Artifact 不是合法 JSON。", {"artifact_id": artifact_id})
-        if not isinstance(body, dict):
-            raise ContractError("invalid_predicted_claim", "推荐 Artifact 必须是对象。", {"artifact_id": artifact_id})
-        candidates = body.get("candidates")
-        if not isinstance(candidates, list):
-            raise ContractError("invalid_predicted_claim", "推荐响应缺少 candidates。", {"artifact_id": artifact_id})
-        match = next((item for item in candidates if isinstance(item, dict) and item.get("candidate_id") == candidate_id), None)
-        if match is None:
-            raise ContractError(
-                "invalid_predicted_claim",
-                f"推荐响应没有 candidate_id={candidate_id}。",
-                {"candidate_id": candidate_id},
-            )
-        kind = (match.get("source") or {}).get("kind") if isinstance(match.get("source"), dict) else None
-        prediction = match.get("prediction")
-        if kind not in PREDICTED_SOURCE_KINDS or not isinstance(prediction, dict) or not isinstance(prediction.get("metrics"), dict):
-            raise ContractError(
-                "invalid_predicted_claim",
-                "predicted_claims 只能引用带 prediction.metrics 的 predicted_search/predicted_score 候选。",
-                {"candidate_id": candidate_id, "kind": kind},
-            )
-        metrics = prediction["metrics"]
-        if mapped not in metrics:
-            raise ContractError(
-                "invalid_predicted_claim",
-                f"候选 {candidate_id} 的 prediction.metrics 没有 {mapped}。",
-                {"candidate_id": candidate_id, "metric": metric},
-            )
-        value = metrics[mapped]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-            raise ContractError("invalid_predicted_claim", f"预测指标 {metric} 不是数值。", {"metric": metric})
-        ratio = metrics.get("completed_request_ratio")
-        invalid = isinstance(ratio, (int, float)) and not isinstance(ratio, bool) and float(ratio) < COMPLETED_REQUEST_RATIO_MIN
-        display_value, unit = _metric_display(metric, float(value))
-        rendered.append(
-            {
-                "label": claim.get("label") if isinstance(claim.get("label"), str) and claim["label"] else _PREDICTED_LABELS.get(metric, metric),
-                "artifact_id": artifact_id,
-                "candidate_id": candidate_id,
-                "metric": metric,
-                "value": value,
-                "display": f"{display_value} {unit}".strip() + "（模拟均值）",
-                "invalid": invalid,
-            }
-        )
-    return rendered
 
 
 def _environment_label(payload: dict[str, Any]) -> str:
@@ -444,23 +335,8 @@ def _environment_label(payload: dict[str, Any]) -> str:
     return f"环境：{payload.get('kernel') or '主机快照'}"
 
 
-def _measured_display_for(metric: str, claims: list[dict[str, Any]]) -> str:
-    for item in claims:
-        if item.get("metric") == metric:
-            return str(item["display"])
-    if metric == "completed_request_ratio":
-        for item in claims:
-            if item.get("metric") == "success_rate":
-                return str(item["display"])
-    return "—"
 
 
-def _render_predicted_table(predicted: list[dict[str, Any]], claims: list[dict[str, Any]]) -> str:
-    rows = ["| 指标 | 预测 | 实测 |", "| --- | --- | --- |"]
-    for item in predicted:
-        predicted_cell = "预测完成率过低，本行不可比" if item.get("invalid") else item["display"]
-        rows.append(f"| {item['label']} | {predicted_cell} | {_measured_display_for(item['metric'], claims)} |")
-    return "\n".join(rows)
 
 
 def _render_markdown(
@@ -470,12 +346,10 @@ def _render_markdown(
     conclusion: str,
     references: dict[str, list[dict[str, Any]]],
     claims: list[dict[str, Any]],
-    predicted_claims: list[dict[str, Any]] | None = None,
     suite_claims: list[dict[str, Any]] | None = None,
     pd_claims: list[dict[str, Any]] | None = None,
 ) -> str:
     lines: list[str] = [f"# {title}", ""]
-    predicted_claims = predicted_claims or []
     suite_claims = suite_claims or []
     pd_claims = pd_claims or []
 
@@ -493,8 +367,6 @@ def _render_markdown(
     plan_refs = references.get("plan_ids") or []
     if plan_refs:
         section("配置", "\n".join(f"- {item['label']}（`{item['id']}`）" for item in plan_refs))
-    if predicted_claims:
-        section("结果", _render_predicted_table(predicted_claims, claims))
     elif claims:
         section("结果", "\n".join(f"- {item['label']}：{item['display']}（`{item['benchmark_result_id']}`，workload `{item['workload_hash'][:16]}…`）" for item in claims))
     if suite_claims:

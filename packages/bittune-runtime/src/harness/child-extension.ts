@@ -32,7 +32,7 @@ function pathOf(event: ToolCallEvent): string | undefined {
 
 	/**
 	 * Child-session factory: scout bash allowlist, evidence staged for the parent
-	 * to ingest, no managed/cloud tools, no /approval, no Core shutdown.
+	 * to ingest, no managed tools, no /approval, no Core shutdown.
 	 */
 export function createChildPolicyExtension(options: ChildPolicyExtensionOptions): ExtensionFactory {
 	return (pi): void => {

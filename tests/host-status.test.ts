@@ -28,7 +28,7 @@ function status(over: Partial<HostStatus> = {}): HostStatus {
 }
 
 test("host-status: 无 GPU、Docker down、仅本机", () => {
-	const host = hostFromDoctor({ gpuNames: [], docker: "down", cloud: "local" });
+	const host = hostFromDoctor({ gpuNames: [], docker: "down" });
 	assert.equal(formatHostText(host), "未检测到 GPU · Docker 未就绪 · 仅本机");
 	assert.ok(!formatHostText(host).includes("本机服务暂时不可用"));
 });
@@ -106,7 +106,7 @@ test("host-status: GPU 名压缩为 2×H100", () => {
 
 	test("host-status: core_unavailable 写入本机段，成功 inspect 清掉", () => {
 		const local = status({
-			host: hostFromDoctor({ gpuNames: ["H100"], docker: "ready", cloud: "local" }),
+			host: hostFromDoctor({ gpuNames: ["H100"], docker: "ready" }),
 		});
 		const down = reduceHostStatus(local, {
 			type: "tool_result",
@@ -138,16 +138,16 @@ test("host-status: GPU 名压缩为 2×H100", () => {
 	});
 
 test("host-status: Core 挂了不是仅本机故障同义", () => {
-	const down = hostFromDoctor({ gpuNames: ["H100"], docker: "ready", cloud: "local", coreDown: true });
+	const down = hostFromDoctor({ gpuNames: ["H100"], docker: "ready", coreDown: true });
 	assert.equal(formatHostText(down), COPY.host.coreDown);
-	const local = hostFromDoctor({ gpuNames: ["H100"], docker: "ready", cloud: "local" });
+	const local = hostFromDoctor({ gpuNames: ["H100"], docker: "ready" });
 	assert.ok(formatHostText(local).includes("仅本机"));
 	assert.ok(!formatHostText(local).includes(COPY.host.coreDown));
 });
 
 test("host-status: footer 三段宽屏完整、窄屏按服务→任务→本机截断", () => {
 	const view = status({
-		host: hostFromDoctor({ gpuNames: ["NVIDIA H100 80GB HBM3", "NVIDIA H100 80GB HBM3"], docker: "ready", cloud: "local" }),
+		host: hostFromDoctor({ gpuNames: ["NVIDIA H100 80GB HBM3", "NVIDIA H100 80GB HBM3"], docker: "ready" }),
 		service: { kind: "running", engine: "vLLM" },
 		task: { kind: "idle" },
 	});
@@ -159,7 +159,7 @@ test("host-status: footer 三段宽屏完整、窄屏按服务→任务→本机
 
 		const live = formatFooterLine(
 			status({
-				host: hostFromDoctor({ gpuNames: ["NVIDIA H100 80GB HBM3", "NVIDIA H100 80GB HBM3"], docker: "ready", cloud: "local" }),
+				host: hostFromDoctor({ gpuNames: ["NVIDIA H100 80GB HBM3", "NVIDIA H100 80GB HBM3"], docker: "ready" }),
 				service: { kind: "running", engine: "vLLM" },
 				task: { kind: "idle" },
 				collab: [
@@ -193,7 +193,6 @@ test("host-status: footer 三段宽屏完整、窄屏按服务→任务→本机
 			host: hostFromDoctor({
 				gpuNames: ["NVIDIA GeForce RTX 5090"],
 				docker: "ready",
-				cloud: "local",
 				vramTotal: 32607,
 				vramUsed: 8396,
 				utilization: 12,

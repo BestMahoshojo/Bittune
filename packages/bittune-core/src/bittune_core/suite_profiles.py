@@ -14,7 +14,6 @@ from typing import Any
 
 import jsonschema
 
-from .cloud import _load_bucket, _token_bucket
 from .contracts import SUITE_PROFILE_ID, ContractError, sha256_bytes
 
 _BUILTIN_SCENARIO = {
@@ -128,3 +127,22 @@ def project_scenario(
         "output_bucket": _token_bucket(output_tokens),
         "load_bucket": _load_bucket(concurrency),
     }
+
+
+def _token_bucket(tokens: int) -> str:
+    if tokens <= 2048:
+        return "0-2048"
+    if tokens <= 8192:
+        return "2049-8192"
+    if tokens <= 32768:
+        return "8193-32768"
+    return "32769+"
+
+def _load_bucket(concurrency: int) -> str:
+    if concurrency == 1:
+        return "1"
+    if concurrency <= 8:
+        return "2-8"
+    if concurrency <= 32:
+        return "9-32"
+    return "33+"

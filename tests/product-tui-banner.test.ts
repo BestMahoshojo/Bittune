@@ -38,7 +38,7 @@ test("banner: 窄屏三行 BITTUNE + 产品句 + 脉搏；安静启动是紧凑�
 	assert.equal(decideBannerMode({ compact: true, width: 80 }), "compact");
 
 	const narrow = renderBanner({ mode: "narrow", status: idle(), version: "0.1.0", width: 40 });
-	assert.deepEqual(narrow, [PRODUCT_WORDMARK, PRODUCT_TAGLINE, `${COPY.probing} · ${COPY.host.cloudLocal}`]);
+	assert.deepEqual(narrow, [PRODUCT_WORDMARK, PRODUCT_TAGLINE, `${COPY.probing} · ${COPY.host.local}`]);
 
 		const compact = renderBanner({ mode: "compact", status: idle(), version: "0.1.0", width: 72 });
 		assert.equal(compact.length, 1);
@@ -87,7 +87,7 @@ test("banner: 窄屏三行 BITTUNE + 产品句 + 脉搏；安静启动是紧凑�
 
 		const ready = formatFooterLine(
 			{
-				host: hostFromDoctor({ gpuNames: ["NVIDIA H100 80GB HBM3", "NVIDIA H100 80GB HBM3"], docker: "ready", cloud: "local" }),
+				host: hostFromDoctor({ gpuNames: ["NVIDIA H100 80GB HBM3", "NVIDIA H100 80GB HBM3"], docker: "ready" }),
 				service: { kind: "unseen" },
 				task: { kind: "idle" },
 				collab: [],
@@ -103,7 +103,6 @@ test("banner: 窄屏三行 BITTUNE + 产品句 + 脉搏；安静启动是紧凑�
 				host: hostFromDoctor({
 					gpuNames: ["NVIDIA GeForce RTX 5090"],
 					docker: "ready",
-					cloud: "local",
 					vramTotal: 32607,
 					vramUsed: 512,
 				}),
@@ -195,7 +194,6 @@ test("banner: 窄屏三行 BITTUNE + 产品句 + 脉搏；安静启动是紧凑�
 					host: hostFromDoctor({
 						gpuNames: ["NVIDIA GeForce RTX 5090"],
 						docker: "ready",
-						cloud: "local",
 						vramTotal: 32607,
 						vramUsed: 512,
 					}),
@@ -230,7 +228,6 @@ test("banner: 窄屏三行 BITTUNE + 产品句 + 脉搏；安静启动是紧凑�
 		const host = hostFromDoctor({
 			gpuNames: ["NVIDIA GeForce RTX 5090"],
 			docker: "ready",
-			cloud: "local",
 			vramTotal: 32607,
 			vramUsed: 8396,
 			utilization: 12,
@@ -268,7 +265,7 @@ test("HostStatusStore: patch 后订阅者收到新状态", () => {
 	const store = new HostStatusStore();
 	const seen: string[] = [];
 	store.subscribe((status) => seen.push(status.host.gpuText));
-	store.patch({ host: hostFromDoctor({ gpuNames: ["H100"], docker: "ready", cloud: "local" }) });
+	store.patch({ host: hostFromDoctor({ gpuNames: ["H100"], docker: "ready" }) });
 	assert.equal(store.get().service.kind, "unseen");
 	assert.equal(store.get().task.kind, "idle");
 	assert.equal(store.get().collab.length, 0);

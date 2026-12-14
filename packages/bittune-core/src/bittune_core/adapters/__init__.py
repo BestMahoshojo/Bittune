@@ -31,25 +31,35 @@ def inspect_image_cli(kind: Any, docker_runner, run_reference: str) -> dict[str,
     """
     adapter = require_adapter(kind)
     if kind == "vllm":
+        # vLLM supports an explicit CPU platform for CLI/CI on accelerator wheels.
+        # Discover flags without requiring GPU access or loading a model.
         help_result = docker_runner(
-            ["docker", "run", "--rm", "--pull=never", "--network=none", "--cap-drop=ALL", "--pids-limit", "256", "--entrypoint", "vllm", run_reference, "serve", "--help=all"],
+            ["docker", "run", "--rm", "--pull=never", "--network=none", "--env", "VLLM_TARGET_DEVICE=cpu", "--cap-drop=ALL", "--pids-limit", "256", "--entrypoint", "vllm", run_reference, "serve", "--help=all"],
             timeout_seconds=120,
         )
         flags = _extract_flags(f"{help_result['stdout']}\n{help_result['stderr']}")
         diagnostics = f"$ vllm serve --help=all\n{help_result['stdout']}\n{help_result['stderr']}"
         if help_result["exit_code"] != 0 or not _has_required(adapter, flags):
             fallback = docker_runner(
-                ["docker", "run", "--rm", "--pull=never", "--network=none", "--cap-drop=ALL", "--pids-limit", "256", "--entrypoint", "vllm", run_reference, "serve", "--help"],
+                ["docker", "run", "--rm", "--pull=never", "--network=none", "--env", "VLLM_TARGET_DEVICE=cpu", "--cap-drop=ALL", "--pids-limit", "256", "--entrypoint", "vllm", run_reference, "serve", "--help"],
                 timeout_seconds=120,
             )
             flags = _extract_flags(f"{fallback['stdout']}\n{fallback['stderr']}")
             diagnostics = f"{diagnostics}\n$ vllm serve --help\n{fallback['stdout']}\n{fallback['stderr']}"
             if fallback["exit_code"] != 0:
+                details = {"exit_code": fallback["exit_code"], "diagnostics": diagnostics[-4000:]}
+                if "Failed to infer device type" in diagnostics:
+                    raise ContractError(
+                        "runtime_cli_unavailable",
+                        "vLLM 读取命令行帮助时无法识别设备，尚未启动模型。",
+                        details,
+                        remediation="帮助容器已指定 VLLM_TARGET_DEVICE=cpu。请用 bittune doctor 核对实际使用的 Core 版本，检查镜像是否支持 CPU 帮助模式。",
+                    )
                 raise ContractError(
                     "runtime_cli_unavailable",
-                    f"Unable to read vLLM CLI help from the selected image.",
-                    {"diagnostics": diagnostics[-4000:]},
-                    remediation="Verify the image digest matches a vLLM image with the `vllm` entrypoint.",
+                    "无法读取所选镜像的 vLLM 命令行帮助。",
+                    details,
+                    remediation="请核对镜像摘要和 vllm 入口，查看 diagnostics 中的错误输出。",
                 )
         _require_flags(adapter, flags, diagnostics)
         return {"entrypoint": "vllm", "entrypoint_args": [], "flags": flags, "diagnostics": diagnostics}

@@ -56,7 +56,7 @@ Agent 用 Bash 自由调查、用受管工具走完部署→压测→报告闭�
 结论与证据。会话可以退出后用 `bittune --session <id>` 恢复；Run、Artifact 与
 事实保存在 `~/.bittune/core`，重启后仍可通过 `inspect_records` 回查。
 
-## 确认偏好与公开案例复现
+## 确认偏好
 
 普通确认（未知命令、工作区外写入这类 routine ask）可以调整偏好：
 
@@ -68,15 +68,6 @@ Agent 用 Bash 自由调查、用受管工具走完部署→压测→报告闭�
 
 危险命令、网络/依赖写入、受管部署生命周期和上传发布永远是显式确认，不受
 该偏好影响。状态栏会显示当前偏好。
-
-从 Cloud 公开案例下载复现意图后，在本机导入：
-
-```bash
-bittune reproduce --file reproduction-intent-case-xxx.json
-```
-
-导入只校验固定字段、签发与过期时间，不执行文件中的任何内容、不访问网络；
-随后 Agent 会按本机重新检查→确认→部署→压测完成复现。
 
 ## 开发
 

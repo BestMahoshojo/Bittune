@@ -1,6 +1,6 @@
 """Map nvidia-smi GPU names onto the frozen product table.
 
-The table is the same JSON as Cloud `internal/gpu/products.json`. Lookup is
+The table is a versioned local GPU product catalog. Lookup is
 exact then first contains hit. Unmapped names return None so the export can
 still upload without entering compare or ranking.
 """

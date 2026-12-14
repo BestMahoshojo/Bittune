@@ -1,7 +1,6 @@
 import { COPY, PRODUCT_TAGLINE, PRODUCT_WORDMARK } from "./copy.ts";
 
 export type DockerState = "ready" | "down" | "unknown";
-export type CloudState = "local" | "connected";
 export type ServiceKind = "unseen" | "none" | "running" | "not_ready" | "stopped";
 export type TaskKind = "idle" | "awaiting_confirm" | "deploying" | "benchmarking" | "other_managed";
 export type CollabPhase = "running" | "awaiting_confirm" | "done" | "failed";
@@ -9,7 +8,6 @@ export type CollabPhase = "running" | "awaiting_confirm" | "done" | "failed";
 export interface HostSegment {
 	gpuText: string;
 	docker: DockerState;
-	cloud: CloudState;
 	coreDown?: boolean;
 	/** Aggregate MiB across GPUs. Omit when the pulse or inspect did not see a number. */
 	vramTotal?: number;
@@ -44,7 +42,7 @@ const GPU_SHORT =
 
 export function createIdleHostStatus(): HostStatus {
 	return {
-		host: { gpuText: COPY.probing, docker: "unknown", cloud: "local" },
+		host: { gpuText: COPY.probing, docker: "unknown" },
 		service: { kind: "unseen" },
 		task: { kind: "idle" },
 		collab: [],
@@ -142,7 +140,6 @@ export function formatGpuText(names: readonly string[]): string {
 export function hostFromDoctor(input: {
 	gpuNames: readonly string[];
 	docker: DockerState;
-	cloud: CloudState;
 	coreDown?: boolean;
 	vramTotal?: number;
 	vramUsed?: number;
@@ -151,7 +148,6 @@ export function hostFromDoctor(input: {
 	return {
 		gpuText: formatGpuText(input.gpuNames),
 		docker: input.docker,
-		cloud: input.cloud,
 		...(input.coreDown ? { coreDown: true } : {}),
 		...(input.vramTotal != null && input.vramTotal > 0 ? { vramTotal: input.vramTotal } : {}),
 		...(input.vramUsed != null && input.vramUsed >= 0 ? { vramUsed: input.vramUsed } : {}),
@@ -205,7 +201,7 @@ function unwrapPayload(details: unknown): Record<string, unknown> | undefined {
 	return asRecord(envelope.data) ?? envelope;
 }
 
-/** Successful inspect_environment → GPU names + docker.daemon; keeps current Cloud. */
+/** Successful inspect_environment → GPU names + docker.daemon; retains local host status. */
 export function hostFromInspect(details: unknown, current: HostSegment): HostSegment | undefined {
 	const payload = unwrapPayload(details);
 	const snapshot = payload ? asRecord(payload.hardware_snapshot) : undefined;
@@ -216,7 +212,7 @@ export function hostFromInspect(details: unknown, current: HostSegment): HostSeg
 		.filter((name): name is string => Boolean(name));
 	const dockerObj = asRecord(snapshot.docker);
 	const docker: DockerState = dockerObj ? (dockerObj.daemon === true ? "ready" : "down") : current.docker;
-	return hostFromDoctor({ gpuNames: names, docker, cloud: current.cloud, ...vramFromInspectGpus(gpus) });
+	return hostFromDoctor({ gpuNames: names, docker, ...vramFromInspectGpus(gpus) });
 }
 
 function vramFromInspectGpus(gpus: unknown[]): Pick<HostSegment, "vramTotal" | "vramUsed" | "utilization"> {
@@ -404,7 +400,7 @@ export function formatVramBar(used: number, total: number, cells = 10): string {
 				: "";
 		const gpu = vram ? (bar ? `${host.gpuText} ${vram}  ${bar}` : `${host.gpuText} ${vram}`) : host.gpuText;
 		const parts = host.gpuText === COPY.probing && host.docker === "unknown" ? [COPY.probing] : [gpu, docker];
-		parts.push(host.cloud === "local" ? COPY.host.cloudLocal : COPY.host.cloudConnected);
+		parts.push(COPY.host.local);
 		return parts;
 	}
 

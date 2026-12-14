@@ -1,48 +1,107 @@
 # Bittune Roadmap
 
-Bittune is a local inference-service harness running on the user's GPU machine. The Agent selects investigations and experiments; managed tools execute, validate and retain evidence.
+[简体中文](ROADMAP.md) ｜ English
 
-## Current product foundation
+> This document describes Bittune's product positioning and direction. Stages are defined by the results a user can obtain, not by dates; entries are kept at theme level so they can be expanded or collapsed as needed. Last updated: 2026-08-28.
 
-- TypeScript/Node/Pi Agent and TUI, Python Core, stdio JSONL and SQLite/Artifact storage.
-- Four generic tools and ten local managed tools for environment, plans, services, measurement, comparison, reporting and export.
-- Docker and existing vLLM/SGLang adapters, fixed model/image identities and managed ownership checks.
-- EvalScope normalization, versioned workloads and SLOs, per-request goodput, bounded suites and experiment budgets.
-- Source-backed reports, XLSX and evidence ZIPs; authorized history queries and session entry points.
-- Linux x86_64 installation, offline Core dependency installation and local diagnostics.
+## What Bittune is
 
-Implemented adapters, validated model/hardware combinations and published releases are separate statuses. Adapter availability does not prove every quantization, hardware, context or parallelism combination.
-Offline capability covers the local Core, existing assets, facts and exports. A remote Agent API still requires network access for decisions.
+Bittune is an open-source inference engineering agent that runs on your own GPU machine: you state the goal in natural language, and it handles environment inspection, model selection, vLLM/SGLang deployment, performance benchmarking, and parameter tuning — recording every conclusion as auditable execution evidence.
 
-## Near term: Local user workflow
+The product consists of two parts:
 
-1. Improve task recovery and authorized-resource continuity without expanding host authorization.
-2. Clarify narrative-only report revisions and new versions with additional sources, retaining fact and reference integrity.
-3. Make report files, deliverables and continuation entry points clear to users.
-4. Extend engine combinations, correctness and cache analysis when required, reusing the existing execution and measurement paths.
+- **Bittune Local** (open source today): a conversational agent running on the user's GPU device, performing detection, deployment, benchmarking, tuning, and evidence recording locally.
+- **BitTune Cloud** (planned): an optional cloud platform providing a certified catalog of model/quantization/engine/tool combinations, multi-device management, a community with verifiable leaderboards, experience-based knowledge feedback, and Router listing for validated model services.
 
-The Agent chooses the next action and the Core is the sole canonical fact writer. New features do not require another Agent framework, execution protocol or fact database.
+One core principle: **the cloud provides facts, the client executes for real.** Cloud catalogs, community experience, leaderboards, and knowledge packs are candidates only — every deployment and tuning action happens on the user's device, confirmed by the user, through managed tools. Raw prompts, model outputs, secrets, and datasets stay on the device.
 
-## Later: Optimization priors
+Status legend:
 
-Use comparable history and explainable rules to propose candidates, then evaluate prediction providers against evidence.
-Keep predictions separate from measurements. Candidates require user confirmation and real local execution; estimates are not performance conclusions.
-
-## Long-term directions
-
-| Direction | Scope |
+| Mark | Meaning |
 |---|---|
-| Cloud and multiple devices | Optional connection, certified catalogs, organization/device management and authorized summary synchronization |
-| Community and reproducible cases | Sharing, reproduction and comparable-cohort rankings; sensitive raw material stays local |
-| Knowledge feedback | Treat success, no gain and failure separately; priors only produce candidates |
-| Router | Service sandbox integration, metering and publication, separate from the current Local lifecycle |
-| Clusters and hardware | Multi-GPU topology, disaggregated inference and more accelerators, scheduled for concrete needs |
+| ✅ Shipped | Available in an official Release |
+| 🚧 In progress | Active goals on the current development line |
+| 📋 Planned | Committed direction for upcoming versions |
+| 💭 Exploring | Direction holds, entry conditions not yet met — discussion welcome |
 
-These directions are not claims of complete implementation or release. Existing optional Cloud client code and server-platform capability have separate statuses.
+## ✅ Shipped
 
-## Documentation and support boundaries
+Per the latest [Release](https://github.com/bitcloud-ai/Bittune/releases), the current baseline includes:
 
-The [user guide](guide/README.md) documents product capabilities and entry points.
-The public repository contains source, generic documentation and fixed test fixtures. Device-specific records, internal handovers, raw logs and customer data remain local.
+- A Linux x86_64 single-node installer with offline installation support and `bittune doctor` environment self-checks.
+- A unified managed lifecycle for multiple inference engines (currently vLLM and SGLang): restricted-configuration creation, readiness checks, endpoint probing, log reading, and stopping.
+- Standardized performance benchmarking and measured operating-point (MeasuredOperatingPoint) derivation.
+- Run Record / Artifact execution evidence: sensitive fields auto-redacted; failures are recorded too.
+- Tuning experiment recording and comparison, with every conclusion bound to environment fingerprints and configuration hashes.
+- TUI interaction with session resume; optional connection to administrator-configured read-only MCP reference sources.
 
-Performance comparisons require compatible model, environment, workload, cache policy and measurement provenance. Small samples, configuration declarations and P/D estimates do not establish production capacity or measured cluster performance.
+## 🚧 In progress
+
+- Polishing environment inspection, model discovery, deployment, and benchmarking into independently updatable modules, so engine and capability upgrades land smoothly.
+- Refining local evidence retention and authorized sharing: evidence stays local; export and sharing are explicitly authorized by the user and minimized automatically.
+- Completing regression validation of the vLLM and SGLang closed loop in real GPU environments, shipping every release with a full evidence chain.
+
+## 📋 P1 · Productizing the local engineering loop
+
+Upgrade "it runs" into "it delivers, is verifiable, and can be cited", producing dual-layer tuning reports — machine-verifiable plus human-readable — the basic unit for community sharing and knowledge feedback.
+
+- **Public domain contracts**: environment facts, model profiles, workload profiles, deployment intents, benchmark results, and experiment records expressed as versioned public contracts.
+- **Engine adapter interface**: new inference engines plug in by implementing adapters for lifecycle, observation, and benchmarking — no changes to the agent layer.
+- **First-class experiment loop**: "Deploy A → benchmark → Deploy B → benchmark → compare" becomes replayable, citable, and traceable across sessions.
+- **Local performance registry**: answers locally — "same hardware, same model, same workload: what did we measure before?"
+- **Dual-layer reports**: machine-verifiable plus directly human-readable report formats.
+
+## 📋 P2 · BitTune Cloud connectivity, certified catalog, and multi-device management
+
+Local stays fully functional offline; connecting to the cloud adds a certified catalog and multi-device management. How the two sides work together: execution evidence produced locally is synced to the cloud as summaries and signed references after user authorization; catalogs and knowledge packs delivered by the cloud are verified, user-confirmed, and validated on the target device before becoming executable candidates.
+
+- **Outbound-only secure connection**: device registration and data sync use outbound encrypted channels only; losing connectivity degrades gracefully to pure local mode.
+- **Certified combination catalog**: signed catalog of models (pinned revisions) / quantization variants / engines / tool combinations; the client re-verifies compatibility locally before anything becomes a candidate.
+- **Version and artifact governance**: agent version compatibility, upgrade policies, signed manifests, and artifact indexes (optional Harbor image distribution).
+- **Organization and device management**: a web console for users, organizations, devices, and multi-node groups.
+- **Data consent**: user-selected data scope with withdrawal and deletion; only summaries and signed references are ever synced.
+
+## 📋 P3 · Community and verifiable leaderboards
+
+A collaboration network around signed-evidence tuning cases, so validated results can be discovered, reproduced, and compared.
+
+- **User / team / device-vendor profiles**: public cases, contribution records, and badges.
+- **Signed-evidence case library**: model, engine, device, benchmark, tuning results, and applicability; case facts come from signed evidence, while discussions and likes are part of the conversation around each case.
+- **Reproduce on my device**: the web generates a reproduction request; you return to the local CLI, re-detect, confirm, execute, and produce new evidence.
+- **Like-for-like leaderboards**: comparable groups formed by "GPU model/count/topology + model/revision/quantization + engine/version + test standard + environment fingerprint", comparing throughput, latency, VRAM headroom, stability, and tuning gains; the leaderboard includes only results within a comparable group backed by signed evidence.
+- **Privacy by choice**: private, tenant-visible, and public visibility tiers — users decide whether to reveal identity.
+
+## 📋 P4 · Knowledge feedback, continuous learning, and Router
+
+Turn reviewed experience into priors for the next recommendation, and connect validated model services to commercial supply.
+
+- **Experience classification**: successful, no-gain, and failed experiences are modeled separately; failures form failure-avoidance knowledge.
+- **Knowledge pipeline**: experience clustering → knowledge candidates → quality/privacy/security/license review → signed knowledge packs → staged rollout at 5%→25%→100%, revocable and rollback-ready.
+- **Client-side re-validation**: knowledge packs and cloud priors only produce candidates; the client must re-detect, obtain user confirmation, and verify for real.
+- **Recommendation improvement**: explainable rules and comparable-cohort statistics first; offline ranking-model training and shadow evaluation come later.
+- **Router listing**: production-validated model services can apply for Router sandbox verification (interfaces, routing, metering, reconciliation); production listing and billing are a separate commercial stage.
+
+## 🌤 Later themes
+
+The following themes are scheduled based on real usage feedback as P1–P4 progress:
+
+- **Multi-GPU and topology awareness**: NUMA, interconnects, and communication bottlenecks as first-class observed facts.
+- **Distributed serving forms**: planning, deployment, and evaluation for disaggregated Prefill/Decode and similar forms.
+- **Prior-guided search**: predict hundreds of configurations first, then verify only the most valuable few for real.
+- **Open data exchange formats**: import/export for anonymized benchmark data and hardware profiles.
+- **More accelerators and operating systems**: hardware beyond NVIDIA; Windows / macOS host experience.
+- **Local web console visualization** and a plugin mechanism for third-party agent components.
+
+## Product principles
+
+- Conclusions come from real measurements; priors, predictions, and community experience must be verified on the target device with deviations recorded.
+- Execution authority always stays client-side: every real operation goes through managed tools that can be authorized, cancelled, recovered, and rolled back.
+- Every significant conclusion states its source and evidence; unverifiable content is explicitly marked as estimated.
+- Data minimization: raw prompts, model outputs, secrets, and datasets stay on the device by default.
+
+## How to participate and influence the roadmap
+
+- Share ideas through Issues (`feature_request` template) or start Discussions.
+- For larger design changes, open an RFC-style Discussion first and reach consensus before development starts.
+- This document is maintained on a rolling window (usually synced per minor release); "Planned" items get broken down into implementation plans with acceptance criteria when they enter development.
+- Please do not report security vulnerabilities in public issues — follow [`SECURITY.md`](SECURITY.md).

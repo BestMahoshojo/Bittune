@@ -125,11 +125,14 @@ def _compare_suite_points(store: CoreStore, run: ManagedRun, params: dict[str, A
         return run.success(branch["summary"], {"comparison": conclusion})
     objective = params.get("objective") if isinstance(params.get("objective"), str) and params["objective"] else "goodput_req_per_s"
     deltas = _compute_deltas(_as_benchmark_view(rows[0]), [_as_benchmark_view(row) for row in rows[1:]], objective)
+    benchmark_ids = [row.get("benchmark_result_id") for row in rows]
+    conclusion["baseline_benchmark_result_id"] = benchmark_ids[0]
+    conclusion["compared_benchmark_result_ids"] = benchmark_ids
     conclusion["objective"] = deltas["objective"]
     conclusion["deltas"] = deltas["deltas"]
     conclusion["summary"] = deltas["summary"]
     data = {"comparison": conclusion}
-    data.update(_record_experiment(store, run, params, conclusion, [row.get("benchmark_result_id") for row in rows]))
+    data.update(_record_experiment(store, run, params, conclusion, benchmark_ids))
     return run.success(deltas["summary"], data)
 
 
@@ -379,11 +382,16 @@ def _compute_deltas(baseline: dict[str, Any], others: list[dict[str, Any]], obje
     shared = sorted(set(baseline_metrics) & set().union(*(set(other.get("metrics", {})) for other in others)))
     if objective:
         if objective not in baseline_metrics:
+            common = [name for name in shared if baseline_metrics[name] != 0 and all(
+                _finite_number((other.get("metrics") or {}).get(name)) is not None for other in others
+            )]
+            example = "output_tokens_per_second" if "output_tokens_per_second" in common else next(iter(common), None)
+            hint = f"例如 objective={example}。" if example else "请先核对各组共有的实测指标。"
             raise ContractError(
                 "invalid_input",
-                f"objective {objective} 不在基准实测指标中。",
+                "objective 只接受一个实测指标名，当前值不在基准实测指标中。",
                 {"objective": objective, "available": sorted(baseline_metrics)},
-                remediation="objective 必须是 BenchmarkResult.metrics 中已存在的指标。",
+                remediation=f"{hint}成功率、时延等附加条件可写入 hypothesis 说明，需另行核验。",
             )
     else:
         objective = "requests_per_second" if "requests_per_second" in baseline_metrics else ("output_tokens_per_second" if "output_tokens_per_second" in baseline_metrics else (shared[0] if shared else None))

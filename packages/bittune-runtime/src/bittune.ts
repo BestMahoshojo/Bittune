@@ -1,3 +1,6 @@
+import type {SecurityMode,ApprovalDecision,ApprovalRequest} from "./harness/security.ts";
+import {resolveBittunePaths,type BittunePaths} from "./core/bittune-paths.ts";
+export {resolveBittunePaths,type BittunePaths} from "./core/bittune-paths.ts";
 import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -6,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { CoreClient, probeCore } from "./harness/core-client.ts";
 import { createHarnessExtension } from "./harness/extension.ts";
 import { MANAGED_TOOL_NAMES } from "./harness/managed-tools.ts";
-import { CLOUD_TOOL_NAMES } from "./harness/cloud-tools.ts";
 import { BITTUNE_SYSTEM_PROMPT } from "./harness/system-prompt.ts";
 import { createAgentSessionRuntime, type CreateAgentSessionRuntimeFactory } from "./core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic, AgentSessionServices } from "./core/agent-session-services.ts";
@@ -15,28 +17,18 @@ import { ModelRuntime } from "./core/model-runtime.ts";
 import { DefaultResourceLoader } from "./core/resource-loader.ts";
 import { assertValidSessionId, SessionManager } from "./core/session-manager.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
-import { parseBittuneCliArguments, type BittuneConfigureOptions, type CloudCliSubcommand } from "./cli/bittune-args.ts";
+import { parseBittuneCliArguments, type BittuneConfigureOptions } from "./cli/bittune-args.ts";
 import { InteractiveMode } from "./modes/interactive/interactive-mode.ts";
-import { CloudBridge, CloudAuthError, resolveProfileFile, selectBuiltinProfile } from "./harness/cloud-bridge.ts";
-import type { CloudProfile } from "./harness/cloud-auth.ts";
 import { getPackageDir, VERSION } from "./config.ts";
 
-export interface BittunePaths {
-	root: string;
-	agent: string;
-	sessions: string;
-	state: string;
-	/** Python Core home (SQLite + artifacts + staging); default ~/.bittune/core. */
-	core: string;
-	logs: string;
-}
 
 	export interface CreateBittuneRuntimeOptions {
+      securityMode?:SecurityMode;
+      approvalContext?:()=>Record<string,unknown>;
+      onApprovalDecision?:(request:ApprovalRequest,decision:ApprovalDecision)=>void;
 	  cwd?: string;
 	  paths?: Partial<BittunePaths>;
 	  sessionId?: string;
-	  /** Only `bittune reproduce --file` sets this. Ordinary sessions stay false. */
-	  reproductionSession?: boolean;
 	}
 
 const AGENT_CONFIG_MARKER = "bittune-runtime.json";
@@ -57,28 +49,6 @@ export function resolveProductSkillsDir(): string {
 	return nextToModule;
 }
 
-function getEnvironmentPath(name: string): string | undefined {
-	const value = process.env[name]?.trim();
-	return value || undefined;
-}
-
-export function resolveBittunePaths(overrides: Partial<BittunePaths> = {}): BittunePaths {
-	const root = overrides.root ?? getEnvironmentPath("BITTUNE_HOME") ?? join(homedir(), ".bittune");
-	const agent =
-		overrides.agent ??
-		getEnvironmentPath("BITTUNE_AGENT_DIR") ??
-		getEnvironmentPath("BITTUNE_CODING_AGENT_DIR") ??
-		join(root, "agent");
-	return {
-		root,
-		agent,
-		sessions:
-			overrides.sessions ?? getEnvironmentPath("BITTUNE_SESSION_DIR") ?? join(agent, "sessions"),
-		state: overrides.state ?? getEnvironmentPath("BITTUNE_STATE_DIR") ?? join(root, "state"),
-		core: overrides.core ?? getEnvironmentPath("BITTUNE_CORE_HOME") ?? join(root, "core"),
-		logs: overrides.logs ?? getEnvironmentPath("BITTUNE_LOG_DIR") ?? join(root, "logs"),
-	};
-}
 
 async function ensureDirectories(paths: BittunePaths): Promise<void> {
 	await Promise.all([paths.agent, paths.sessions, paths.state, paths.core, paths.logs].map((path) => mkdir(path, { recursive: true })));
@@ -111,7 +81,7 @@ async function assertBittuneAgentConfigurationInitialized(agentDir: string): Pro
 	);
 }
 
-	function createRuntimeFactory(paths: BittunePaths, runtimeFlags: { reproductionSession?: boolean } = {}): CreateAgentSessionRuntimeFactory {
+	function createRuntimeFactory(paths: BittunePaths, runtimeFlags: Pick<CreateBittuneRuntimeOptions,"securityMode"|"onApprovalDecision"|"approvalContext"> = {}): CreateAgentSessionRuntimeFactory {
 		return async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
 		const diagnostics: AgentSessionRuntimeDiagnostic[] = [];
 		// The Core is session-scoped: same lifetime as this Runtime session,
@@ -128,17 +98,9 @@ async function assertBittuneAgentConfigurationInitialized(agentDir: string): Pro
 		const taskScope = process.env.BITTUNE_TASK_SCOPE_FILE
             ? (await coreClient.request("task_scope_status", {}, { sessionId: sessionManager.getSessionId() ?? "external" }) as { scope: import("./harness/task-scope.ts").TaskScope }).scope
             : null;
-			const availableTools = [...SESSION_BUILTIN_TOOL_NAMES, ...MANAGED_TOOL_NAMES, ...CLOUD_TOOL_NAMES, "investigate"];
+			const availableTools = [...SESSION_BUILTIN_TOOL_NAMES, ...MANAGED_TOOL_NAMES, "investigate"];
 const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
-				// The Cloud bridge is session-level like the Core: constructed
-				// eagerly but network-lazy — a broken Cloud never blocks
-				// session startup (status and mode are file/state reads).
-				const cloudBridge = new CloudBridge({
-					coreDir: paths.core,
-					clientVersion: VERSION,
-					settings: settingsManager,
-					coreClient: () => (coreActive ? coreClient : undefined),
-				});
+ let sessionSecurityMode=runtimeFlags.securityMode;
 				const modelRuntime = await ModelRuntime.create({
 				authPath: join(agentDir, "auth.json"),
 				modelsPath: join(agentDir, "models.json"),
@@ -161,7 +123,7 @@ const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: 
 					{
 						name: "bittune",
 							factory: createHarnessExtension({
-								// paths.core holds SQLite + artifacts + cloud
+								// paths.core holds SQLite + artifacts
 								// credentials; it is listed explicitly on top of
 								// the umbrella root so the deny list never
 								// depends on tree shape.
@@ -169,14 +131,13 @@ const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: 
 									cwd,
 									coreHome: paths.core,
 									client: () => (coreActive ? coreClient : undefined),
-									bridge: taskScope ? undefined : cloudBridge,
 									taskScope: taskScope ?? undefined,
-									...(runtimeFlags.reproductionSession ? { reproductionSession: true } : {}),
 								closeClient: closeCore,
 									// The approval preference is global-only: settings
 									// never let a project file shadow it, and session
 									// skip lives inside the extension's memory.
-									approval: {
+									security:{get:()=>sessionSecurityMode ?? settingsManager.getSecurityMode(),set:(mode)=>{sessionSecurityMode=mode;settingsManager.setSecurityMode(mode);},context:runtimeFlags.approvalContext,onDecision:runtimeFlags.onApprovalDecision},
+                                    approval: {
 										get: () => settingsManager.getApprovalMode(),
 										set: (mode) => settingsManager.setApprovalMode(mode),
 									},
@@ -195,7 +156,7 @@ const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: 
 					noContextFiles: true,
 					staticOnly: true,
 					additionalSkillPaths: [resolveProductSkillsDir()],
-					systemPrompt: BITTUNE_SYSTEM_PROMPT + (taskScope ? `\n指定资源任务已启用（${taskScope.scope_hash}）。Core固定计划/服务/记录ID范围；inspect_records省略id时可检索授权集合内的事实（deployment_plan、service_instance、suite_result、benchmark_result、experiment、report等），支持各类型已有过滤字段；不会返回范围外记录。run/artifact仍需具体授权ID，不做运行时全局枚举。通用工具结果末尾的Bittune evidence提供已保存的run_id/artifact_refs，可直接作为报告来源。只读文件：${JSON.stringify(taskScope.read_paths)}。仅允许以下Bash原样查询：${JSON.stringify(taskScope.inventory_commands)}。不调用Cloud或investigate。allow_execution=${taskScope.allow_execution}。报告用suite_selections覆盖全部点，修订用based_on_report_id保留全部引用。` : ""),
+					systemPrompt: BITTUNE_SYSTEM_PROMPT + (taskScope ? `\n指定资源任务已启用（${taskScope.scope_hash}）。Core固定计划/服务/记录ID范围；inspect_records省略id时可检索授权集合内的事实（deployment_plan、service_instance、suite_result、benchmark_result、experiment、report等），支持各类型已有过滤字段；不会返回范围外记录。run/artifact仍需具体授权ID，不做运行时全局枚举。通用工具结果末尾的Bittune evidence提供已保存的run_id/artifact_refs，可直接作为报告来源。只读文件：${JSON.stringify(taskScope.read_paths)}。允许以下Bash原样只读查询：${JSON.stringify(taskScope.inventory_commands)}。另有宿主明确授权的精确准备命令：${JSON.stringify(taskScope.allow_execution ? taskScope.preparation_commands ?? [] : [])}，必须通过原生确认后执行；这不是允许任意shell。除此之外的Bash命令禁止。不调用investigate。allow_execution=${taskScope.allow_execution}。报告用suite_selections覆盖全部点，修订用based_on_report_id保留全部引用。` : ""),
 				});
 			await resourceLoader.reload();
 
@@ -208,7 +169,7 @@ const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: 
 				sessionManager,
 				model,
 				// The static catalog is the trust boundary: 4 generic tools, 8 managed
-				// Core tools and 3 cloud tools, available from the first turn.
+				// Core tools, available from the first turn.
 				availableTools,
 				tools: availableTools,
 				...(sessionStartEvent ? { sessionStartEvent } : {}),
@@ -229,6 +190,7 @@ const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: 
 }
 
 export async function createBittuneRuntime(options: CreateBittuneRuntimeOptions = {}) {
+  const {assertInstallationAvailable}=await import("./cli/install/guard.ts");await assertInstallationAvailable();
 	const cwd = resolve(options.cwd ?? process.cwd());
 	const paths = resolveBittunePaths(options.paths);
 	await ensureDirectories(paths);
@@ -242,7 +204,7 @@ export async function createBittuneRuntime(options: CreateBittuneRuntimeOptions 
 	} else {
 		sessionManager = SessionManager.create(cwd, paths.sessions);
 	}
-		const runtime = await createAgentSessionRuntime(createRuntimeFactory(paths, { reproductionSession: options.reproductionSession }), {
+	const runtime = await createAgentSessionRuntime(createRuntimeFactory(paths, {securityMode:options.securityMode,approvalContext:options.approvalContext,onApprovalDecision:options.onApprovalDecision}), {
 		cwd,
 		agentDir: paths.agent,
 		sessionManager,
@@ -256,34 +218,33 @@ function printHelp(): void {
 Usage:
   bittune [message]
   bittune --session <id> [message]
-  bittune reproduce --file <path>
   bittune install --package <tgz> | --offline <bundle-dir> [options]
+  bittune install --list-backups [--json]
+  bittune install --rollback <backup-id> [--check-only] [--yes] [--json]
   bittune configure --base-url <url> --model-id <id> [options]
-  bittune cloud configure --profile <name> | --profile-file <path> [--dev-ca <path>]
-  bittune cloud connect | status | disconnect | mode <cloud_preferred|local_only>
   bittune doctor
-  bittune version
+  bittune task | runtime | tune | accept | report | compare | security --help
+  bittune version [--json]
 
 Commands:
   install     Install/upgrade the Bittune runtime on this host
+              --software-only Skip Docker/driver/GPU probes; validate software components only
+              --list-backups List paired software backups
+              --rollback ID  Restore one backup; --check-only previews without hardware checks
               --check-only   Preflight report; modifies nothing
               --offline DIR  Install from an offline bundle directory
               --user NAME    Linux user that will run Bittune
               --yes          Non-interactive: accept the printed plan
               --json         Machine-readable plan/report
   configure   Configure the Bittune Agent LLM
-  cloud       Configure, connect and inspect the BitTune Cloud account link
-  reproduce   Import a Cloud-issued reproduction intent and re-run the local
-              inspect/plan/confirm/deploy/benchmark loop
-              --file PATH   reproduction-intent-v1 JSON (never executes it)
   doctor      Check Bittune runtime, Python Core and local configuration
-  version     Print the Bittune version
+  version     Print the Bittune version; --json reads component versions without starting tasks
 
 Options:
   --base-url <url>       OpenAI-compatible endpoint base URL
   --model-id <id>        Agent model ID
   --provider-id <id>     Provider ID (default: bittune-agent)
-  --api-key-env <name>   Environment variable containing the API key
+  --api-key-env <name>   API key variable (default: BITTUNE_AGENT_LLM_API_KEY)
   --session <id>         Resume a persisted Bittune session, optionally with an initial message
   --help                 Show this help`);
 }
@@ -346,145 +307,13 @@ async function configure(options: BittuneConfigureOptions): Promise<void> {
 	console.log(`Bittune Agent model configured. Export ${apiKeyEnv} in the current shell before running bittune.`);
 }
 
-/**
- * `bittune cloud` command family. It shares one CloudBridge with the
- * cloud_device tool: the same auth routine, credential storage and
- * connection state — only the entry point differs.
- */
-async function runCloudCommand(subcommand: CloudCliSubcommand): Promise<void> {
-	const paths = resolveBittunePaths();
-	await ensureDirectories(paths);
-	const settings = SettingsManager.create(process.cwd(), paths.agent, { projectTrusted: false });
-	const bridge = new CloudBridge({
-		coreDir: paths.core,
-		clientVersion: VERSION,
-		settings,
-		coreClient: () => undefined, // CLI flows never reach the session Core
-	});
-
-	switch (subcommand.name) {
-		case "configure": {
-			const selected = subcommand.profileFile
-				? resolveProfileFile(subcommand.profileFile)
-				: selectBuiltinProfile(subcommand.profile ?? "");
-			if (!selected) throw new Error(`Unknown builtin profile "${subcommand.profile}".`);
-			let profile: CloudProfile = selected;
-			if (subcommand.devCa) {
-				const host = new URL(profile.api_base_url).hostname;
-				if (host !== "localhost" && host !== "127.0.0.1" && host !== "::1") {
-					throw new Error("--dev-ca is only allowed for localhost/127.0.0.1 Cloud endpoints.");
-				}
-				profile = { ...profile, dev_ca_path: subcommand.devCa };
-			}
-			bridge.configure(profile);
-			await settings.flush();
-			console.log(`Cloud profile "${profile.name}" configured.`);
-			console.log(`  API base:     ${profile.api_base_url}`);
-			console.log(`  OIDC issuer:  ${profile.oidc_issuer}`);
-			console.log(`  OIDC audience: ${profile.oidc_audience}`);
-			return;
-		}
-		case "connect": {
-			const configured = settings.getCloudProfile();
-			if (subcommand.profile && configured && subcommand.profile !== configured) {
-				throw new Error(`Cloud profile "${subcommand.profile}" is not configured; run "bittune cloud configure --profile ${subcommand.profile}" first.`);
-			}
-			const profile = bridge.currentProfile();
-			// Ctrl+C cancels the device-code wait; the flow cleans its own
-			// state and the previous connection stays untouched.
-			const controller = new AbortController();
-			const onInterrupt = () => controller.abort();
-			process.once("SIGINT", onInterrupt);
-			let info;
-			try {
-				info = await bridge.connect({
-					signal: controller.signal,
-					onDeviceCode: (code) => {
-						console.log("Open the following page in a browser and enter the code:");
-						console.log(`  ${code.verificationUri}`);
-						console.log(`  User code: ${code.userCode}`);
-						console.log(`  Expires in ${code.expiresInSec}s (waiting up to ${Math.min(code.expiresInSec, 600)}s)`);
-					},
-				});
-			} finally {
-				process.removeListener("SIGINT", onInterrupt);
-			}
-			console.log(`Cloud connected (${profile.name} / ${profile.api_base_url}).`);
-			console.log(`  Device id:   ${info.deviceId ?? "(none)"}`);
-			console.log(`  State:       ${info.state}`);
-			return;
-		}
-case "status": {
-				const info = await bridge.status();
-				console.log(`Cloud mode:       ${bridge.getMode()}`);
-				console.log(`Cloud profile:    ${settings.getCloudProfile() ?? "official (unset)"}`);
-				console.log(`Cloud API base:   ${settings.getCloudBaseUrl() ?? "(unset)"}`);
-				console.log(`Device state:     ${info.state}`);
-				console.log(`Device id:        ${info.deviceId ?? "(none)"}`);
-				console.log(`Installation:     ${info.installationId}`);
-				console.log(`Credential store: ${info.credentialBackend}${info.credentialBackend === "file" ? "（回退：当前系统没有 OS keychain 后端，Token 以 0600 权限文件保存）" : ""}`);
-				return;
-			}
-		case "disconnect": {
-			await bridge.disconnect();
-			console.log("Cloud disconnected; local credentials and binding were cleared first, the installation id was rotated.");
-			return;
-		}
-		case "mode": {
-			bridge.setMode(subcommand.value);
-			await settings.flush();
-			console.log(`Cloud mode set to ${subcommand.value} (global setting).`);
-			return;
-		}
-	}
-}
-
-/**
- * `bittune reproduce --file <path>`: validates the downloaded intent BEFORE
- * any Runtime session exists, then seeds one bounded initial message. The
- * flow never executes intent content and never contacts the network; import
- * always falls back to the normal local inspect/confirm/deploy/benchmark loop.
- */
-async function runReproduce(filePath: string): Promise<void> {
-	const { MAX_REPRODUCTION_INTENT_BYTES, parseReproductionIntent, reproductionInitialMessage } = await import("./harness/reproduction-intent.ts");
-	let raw: Buffer;
-	try {
-		raw = await readFile(filePath);
-	} catch (error) {
-		console.error(`bittune reproduce: 无法读取 ${filePath}：${error instanceof Error ? error.message : String(error)}`);
-		process.exitCode = 1;
-		return;
-	}
-	if (raw.byteLength > MAX_REPRODUCTION_INTENT_BYTES) {
-		console.error(`bittune reproduce: 文件超过 ${MAX_REPRODUCTION_INTENT_BYTES} 字节上限。`);
-		process.exitCode = 1;
-		return;
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw.toString("utf8"));
-	} catch {
-		console.error("bittune reproduce: 文件不是合法 JSON。");
-		process.exitCode = 1;
-		return;
-	}
-	const result = parseReproductionIntent(parsed);
-	if (!result.ok) {
-		console.error(`bittune reproduce: ${result.error}`);
-		process.exitCode = 1;
-		return;
-	}
-		const { runtime } = await createBittuneRuntime({ reproductionSession: true });
-		const mode = new InteractiveMode(runtime, { initialMessage: reproductionInitialMessage(result.intent), reproductionSession: true });
-	await mode.run();
-}
-
 async function doctor(): Promise<void> {
 	const paths = resolveBittunePaths();
 	await ensureDirectories(paths);
+	console.log(`Bittune ${VERSION}`);
+	console.log(`CLI entry: ${fileURLToPath(import.meta.url)}`);
+	console.log(`Agent directory: ${paths.agent}`);
 	if (!(await isBittuneAgentConfigurationInitialized(paths.agent))) {
-		console.log(`Bittune ${VERSION}`);
-		console.log(`Agent directory: ${paths.agent}`);
 		console.log("Agent configuration: not initialized");
 		console.log("Run `bittune configure --base-url <url> --model-id <id>`; previous Agent configuration is not imported.");
 		process.exitCode = 1;
@@ -501,59 +330,30 @@ async function doctor(): Promise<void> {
 	const providerId = settingsManager.getDefaultProvider();
 	const modelId = settingsManager.getDefaultModel();
 	const model = providerId && modelId ? modelRuntime.getModel(providerId, modelId) : undefined;
-	console.log(`Bittune ${VERSION}`);
-	console.log(`Agent directory: ${paths.agent}`);
+	const authAvailable = model && modelRuntime.hasConfiguredAuth(model.provider);
+	const keyVariables = providerId && modelRuntime.getProviderAuthStatus(providerId).envVarNames;
 	console.log(`State directory: ${paths.state}`);
 	console.log(`Core directory: ${paths.core}`);
 	console.log(`Agent model selection: ${model && providerId ? `${providerId}/${model.id}` : "missing"}`);
-	console.log(`Agent authentication: ${model && modelRuntime.hasConfiguredAuth(model.provider) ? "available" : "missing"}`);
-	const approvalLabel = settingsManager.getApprovalMode() === "ask" ? "ask（逐次确认）" : `${settingsManager.getApprovalMode()}（普通确认跳过）`;
-	console.log(`Confirmation preference: ${approvalLabel}（用 /approval 修改；显式确认始终不跳过）`);
+	console.log(`Agent authentication: ${authAvailable ? "available" : "missing"}`);
+	if (keyVariables) {
+		console.log(`Agent API key environment: ${keyVariables.join(", ")}`);
+		if (model && !authAvailable) console.log("Export the configured variable in this shell or rerun bittune configure with --api-key-env <name>.");
+	}
+	console.log(`Approval policy: ${settingsManager.getSecurityMode()}（用 /security manual|agent|full 修改）`);
 	if (!model) {
 		console.log("Python Core: skipped (Agent model not initialized).");
 	} else {
 		try {
 			const coreProbe = probeCore({ coreHome: paths.core });
+			console.log(`Core interpreter: ${coreProbe.python}`);
 			console.log(`Python Core: ${coreProbe.version} @ ${paths.core}`);
 		} catch (error) {
 			console.log(`Python Core: unavailable (${error instanceof Error ? error.message : String(error)})`);
 			process.exitCode = 1;
 		}
 	}
-	if (!model || !modelRuntime.hasConfiguredAuth(model.provider)) process.exitCode = 1;
-	try {
-		const cloudBridge = new CloudBridge({
-			coreDir: paths.core,
-			clientVersion: VERSION,
-			settings: settingsManager,
-			coreClient: () => undefined, // doctor only reads local state
-		});
-		const cloudInfo = await cloudBridge.status();
-		console.log(`Cloud: mode=${cloudBridge.getMode()} profile=${settingsManager.getCloudProfile() ?? "official"}`);
-		const backendNote = cloudInfo.credentialBackend === "file" ? "（回退：无 OS keychain 后端，Token 以 0600 文件保存）" : "";
-		console.log(
-			`Cloud connection: state=${cloudInfo.state} device=${cloudInfo.deviceId ?? "(none)"} backend=${cloudInfo.credentialBackend}${backendNote} base=${settingsManager.getCloudBaseUrl() ?? "(unset)"}`,
-		);
-	} catch (error) {
-		console.log(`Cloud: unavailable (${error instanceof Error ? error.message : String(error)})`);
-	}
-	// Outbox pending count via a session-scoped Core request (doctor never
-	// prints payloads, tokens or raw queue contents).
-	try {
-		const client = await CoreClient.start({ coreHome: paths.core });
-		try {
-			const response = (await client.request("cloud_outbox_list", {}, { sessionId: "doctor" })) as {
-				data?: { outbox?: Array<{ status?: string }> };
-			};
-			const items = response.data?.outbox ?? [];
-			const pending = items.filter((item) => ["pending", "sending", "failed"].includes(item.status ?? "")).length;
-			console.log(`Experience outbox: ${pending} 条未完成发送（pending/sending/failed）；不会后台自动发送。`);
-		} finally {
-			await client.stop();
-		}
-	} catch {
-		console.log("Experience outbox: unavailable（Core 会话无法启动）。");
-	}
+	if (!authAvailable) process.exitCode = 1;
 		console.log("Domain prerequisites (needed only when the goal touches them):");
 		const { runChecks, renderCheckLines } = await import("./cli/install/checks.ts");
 		for (const line of renderCheckLines(await runChecks())) console.log(line);
@@ -579,29 +379,17 @@ export async function runBittuneCli(argv: string[]): Promise<void> {
 		return;
 	}
 	if (invocation.kind === "version") {
+		if(invocation.json){const {componentVersions}=await import("./cli/version-info.ts");console.log(JSON.stringify(await componentVersions()));return;}
 		console.log(`Bittune ${VERSION}`);
 		return;
 	}
+	if(invocation.kind==="workflow"){const {runWorkflowCli}=await import("./cli/workflow-cli.ts");await runWorkflowCli(invocation.command,invocation.args);return;}
 	if (invocation.kind === "configure") {
 		await configure(invocation.options);
 		return;
 	}
 	if (invocation.kind === "doctor") {
 		await doctor();
-		return;
-	}
-	if (invocation.kind === "reproduce") {
-		await runReproduce(invocation.file);
-		return;
-	}
-	if (invocation.kind === "cloud") {
-		try {
-			await runCloudCommand(invocation.subcommand);
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			console.error(`bittune cloud: ${message}`);
-			process.exitCode = 1;
-		}
 		return;
 	}
 	if (invocation.kind === "install") {
@@ -611,7 +399,7 @@ export async function runBittuneCli(argv: string[]): Promise<void> {
 	}
 
 		if (invocation.sessionId) assertValidSessionId(invocation.sessionId);
-		const { runtime } = await createBittuneRuntime({ ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}) });
+		const { runtime } = await createBittuneRuntime({ ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),securityMode:invocation.securityMode });
 		if (process.env.BITTUNE_HEADLESS === "1") {
 			try {
 				if (invocation.message) await runtime.session.prompt(invocation.message);
@@ -624,7 +412,7 @@ export async function runBittuneCli(argv: string[]): Promise<void> {
 		await mode.run();
 	}
 
-if (process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
+if (process.env.BITTUNE_EMBEDDED_HOST !== "1" && process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
 	await runBittuneCli(process.argv.slice(2)).catch((error: unknown) => {
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(`bittune: ${message}`);

@@ -110,7 +110,7 @@ function renderNarrow(status: HostStatus, paint: BannerPaint): string[] {
 	}
 
 function paintPulse(hostText: string, paint: BannerPaint): string {
-	const local = COPY.host.cloudLocal;
+	const local = COPY.host.local;
 	if (!hostText.endsWith(local)) return paint.pulse(hostText);
 	const prefix = hostText.slice(0, hostText.length - local.length);
 	return `${paint.pulse(prefix)}${paint.local(local)}`;

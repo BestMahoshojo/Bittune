@@ -86,20 +86,11 @@ export type PackageSource =
 			themes?: string[];
 	  };
 
-export interface CloudSettings {
-	/** Selected Cloud profile name ("official" or an operator-provided one). */
-	profile?: string;
-	/** Global Cloud mode; per-task overrides never persist here. */
-	mode?: "cloud_preferred" | "local_only";
-	/** Cloud HTTPS API base URL; http:// is refused at CLI boundaries. */
-	baseUrl?: string;
-	/** Development CA path, allowed only for localhost/127.0.0.1 endpoints. */
-	devCaPath?: string;
-}
-
 export type ApprovalMode = "ask" | "session_skip" | "always_skip";
+export type SecurityMode = "manual" | "agent" | "full";
 
 export interface HarnessSettings {
+ securityMode?: SecurityMode;
 	/**
 	 * Confirmation preference for ordinary asks. `session_skip` lives only in
 	 * session memory, `always_skip` persists in the global settings file.
@@ -157,7 +148,6 @@ export interface Settings {
 	websocketConnectTimeoutMs?: number; // WebSocket connect/open handshake timeout in milliseconds; 0 disables it
 	tuiMode?: TuiMode; // default: "regular"
 	fullscreenScrollbar?: ScrollViewScrollbar; // default: "auto"; no effect in regular TUI mode
-	cloud?: CloudSettings; // Global-only (harness phase 2 §4.1); project files can never shadow it
 	harness?: HarnessSettings; // Global-only (harness phase 3); project files can never shadow it
 }
 
@@ -189,13 +179,10 @@ function deepMergeSettings(base: Settings, overrides: Settings): Settings {
 	return deepMergeObjects(base as Record<string, unknown>, overrides as Record<string, unknown>) as Settings;
 }
 
-// The effective settings view: Cloud and Harness approval settings are
+// The effective settings view: Harness approval settings are
 // global-only by design, so a project settings.json can never shadow them.
 function mergedSettingsView(base: Settings, overrides: Settings): Settings {
 	const merged = deepMergeSettings(base, overrides);
-	if (merged.cloud !== undefined) {
-		merged.cloud = { ...(base.cloud ?? {}) };
-	}
 	if (merged.harness !== undefined) {
 		merged.harness = { ...(base.harness ?? {}) };
 	}
@@ -743,66 +730,23 @@ export class SettingsManager {
 		this.save();
 	}
 
-	// Cloud settings are a global-only block; project overrides are ignored
-	// by mergedSettingsView. The setters only ever touch the global file.
-	getCloudSettings(): CloudSettings {
-		return { ...(this.settings.cloud ?? {}) };
-	}
-
-	getCloudMode(): "cloud_preferred" | "local_only" {
-		return this.settings.cloud?.mode ?? "cloud_preferred";
-	}
-
-	setCloudMode(mode: "cloud_preferred" | "local_only"): void {
-		this.globalSettings.cloud = { ...(this.globalSettings.cloud ?? {}), mode };
-		this.markModified("cloud");
-		this.save();
-	}
-
-	getCloudProfile(): string | undefined {
-		return this.settings.cloud?.profile;
-	}
-
-	setCloudProfile(profile: string): void {
-		this.globalSettings.cloud = { ...(this.globalSettings.cloud ?? {}), profile };
-		this.markModified("cloud");
-		this.save();
-	}
-
-	getCloudBaseUrl(): string | undefined {
-		return this.settings.cloud?.baseUrl;
-	}
-
-	setCloudBaseUrl(baseUrl: string): void {
-		this.globalSettings.cloud = { ...(this.globalSettings.cloud ?? {}), baseUrl };
-		this.markModified("cloud");
-		this.save();
-	}
-
-	getCloudDevCaPath(): string | undefined {
-		return this.settings.cloud?.devCaPath;
-	}
-
-	setCloudDevCaPath(devCaPath: string): void {
-		this.globalSettings.cloud = { ...(this.globalSettings.cloud ?? {}), devCaPath };
-		this.markModified("cloud");
-		this.save();
-	}
-
-	clearCloudDevCaPath(): void {
-		if (!this.globalSettings.cloud) return;
-		delete this.globalSettings.cloud.devCaPath;
-		this.markModified("cloud");
-		this.save();
-	}
-
-	// Harness approval mode is a global-only block like cloud: the setters
+	// Harness approval mode is a global-only block: the setters
 	// only touch the global file and mergedSettingsView keeps project
 	// overrides out of the effective view. session_skip is session memory
 	// only, so a persisted value of it means nothing and falls back to ask.
 	getApprovalMode(): ApprovalMode {
 		return this.settings.harness?.approvalMode === "always_skip" ? "always_skip" : "ask";
 	}
+
+ getSecurityMode():SecurityMode {
+  const mode=this.globalSettings.harness?.securityMode;
+  return mode==="agent"||mode==="full"?mode:"manual";
+ }
+ setSecurityMode(mode:SecurityMode):void {
+  if(!["manual","agent","full"].includes(mode))throw new Error("审批策略必须为manual、agent或full。");
+  this.globalSettings.harness={...(this.globalSettings.harness ?? {}),securityMode:mode};
+  this.markModified("harness");this.save();
+ }
 
 	setApprovalMode(mode: ApprovalMode): void {
 		this.globalSettings.harness = { ...(this.globalSettings.harness ?? {}), approvalMode: mode };

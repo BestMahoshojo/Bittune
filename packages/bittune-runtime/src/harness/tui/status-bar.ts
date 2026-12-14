@@ -50,8 +50,7 @@ function paintHostPart(part: string, theme: Pick<Theme, "fg">): string {
 	let painted = replaceLampToken(part, COPY.host.dockerDown, theme, "error", LAMP_ON);
 	painted = replaceLampToken(painted, COPY.host.dockerReady, theme, "success", LAMP_ON);
 	painted = replaceLampToken(painted, COPY.host.dockerUnknown, theme, "dim", LAMP_OFF);
-	painted = replaceLampToken(painted, COPY.host.cloudLocal, theme, "dim", LAMP_OFF);
-	painted = replaceLampToken(painted, COPY.host.cloudConnected, theme, "success", LAMP_ON);
+	painted = replaceLampToken(painted, COPY.host.local, theme, "dim", LAMP_OFF);
 	painted = replaceToken(painted, COPY.host.coreDown, theme, "error");
 	painted = replaceToken(painted, COPY.probing, theme, "dim");
 	painted = replaceToken(painted, COPY.host.noGpu, theme, "dim");

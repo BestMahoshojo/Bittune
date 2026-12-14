@@ -12,9 +12,8 @@ import { BITTUNE_UNAVAILABLE_SLASH_COMMANDS, isBittuneUnavailableSlashCommand } 
 import { BUILTIN_SLASH_COMMANDS } from "../packages/bittune-runtime/src/core/slash-commands.ts";
 import { formatResumeCommand } from "../packages/bittune-runtime/src/modes/interactive/interactive-mode.ts";
 import { MANAGED_TOOL_NAMES } from "../packages/bittune-runtime/src/harness/managed-tools.ts";
-import { CLOUD_TOOL_NAMES } from "../packages/bittune-runtime/src/harness/cloud-tools.ts";
 
-const HARNESS_TOOLS = ["read", "bash", "edit", "write", ...MANAGED_TOOL_NAMES, ...CLOUD_TOOL_NAMES];
+const HARNESS_TOOLS = ["read", "bash", "edit", "write", ...MANAGED_TOOL_NAMES];
 
 async function markBittuneAgentConfiguration(agent: string): Promise<void> {
 	await writeFile(join(agent, "bittune-runtime.json"), `${JSON.stringify({ schema_version: 1 })}\n`);
@@ -62,7 +61,7 @@ test("Bittune exposes only configure-based authentication and static model selec
 	assert.deepEqual(BITTUNE_UNAVAILABLE_SLASH_COMMANDS.slice(7, 10), ["/model", "/login", "/logout"]);
 });
 
-	test("Bittune Runtime exposes 4 generic, 10 managed, 3 cloud tools plus Runtime investigate", async () => {
+	test("Bittune Runtime exposes 4 generic, 10 managed tools plus Runtime investigate", async () => {
 	const root = await mkdtemp(join(tmpdir(), "bittune-runtime-"));
 	const agent = join(root, "agent");
 	const sessions = join(agent, "sessions");
@@ -110,7 +109,7 @@ test("Bittune exposes only configure-based authentication and static model selec
 				assert.equal(runtime.session.getAllTools().some((tool) => tool.name === "run_performance_test"), false);
 				assert.deepEqual(runtime.session.resourceLoader.getAgentsFiles().agentsFiles, []);
 				const skillNames = runtime.session.resourceLoader.getSkills().skills.map((skill) => skill.name).sort();
-				assert.deepEqual(skillNames, ["benchmark-suite", "prepare-engine", "prepare-model"]);
+				assert.deepEqual(skillNames, ["benchmark-cache", "benchmark-pd", "benchmark-report", "benchmark-single-node", "benchmark-suite", "deployment-recommendation", "prepare-engine", "prepare-model"]);
 				assert.deepEqual(runtime.session.resourceLoader.getPrompts().prompts, []);
 			assert.equal(runtime.session.resourceLoader.getExtensions().extensions.length, 1);
 			assert.equal(runtime.session.agent.state.model?.provider, "bittune-test");
@@ -284,7 +283,7 @@ test("Bittune Runtime preserves Pi Agent Loop streaming and final assistant mess
 				"Bittune is ready",
 			);
 			assert.equal(requests.length, 1);
-					assert.match(requests[0] ?? "", /bittune-system-prompt:v12/);
+					assert.match(requests[0] ?? "", /bittune-system-prompt:v15/);
 			assert.doesNotMatch(requests[0] ?? "", /expert coding assistant operating inside pi/i);
 		} finally {
 			await runtime.dispose();

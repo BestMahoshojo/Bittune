@@ -21,14 +21,11 @@ from typing import Any
 
 from bittune_core.contracts import (
     ARTIFACT_ID,
-    EXPORT_ID,
-    MAX_EXPORT_PAYLOAD_BYTES,
     PROVENANCE_VALUES,
     RUN_ID,
     RUN_STATUSES,
     ContractError,
     canonical_json,
-    cloud_canonical_hash,
     sha256_bytes,
     sha256_canonical,
 )
@@ -167,7 +164,7 @@ CREATE INDEX IF NOT EXISTS idx_benchmarks_workload ON benchmark_results(workload
 	  content_hash TEXT NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS idx_pd_service ON pd_estimates(service_instance_id, profile_id);
-	
+
 	CREATE TABLE IF NOT EXISTS experiments (
   experiment_id TEXT PRIMARY KEY,
   objective TEXT,
@@ -186,20 +183,6 @@ CREATE TABLE IF NOT EXISTS reports (
   content_hash TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS cloud_outbox (
-  export_id TEXT PRIMARY KEY,
-  source_report_hash TEXT NOT NULL,
-  payload_json TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('pending','sending','sent','failed','cancelled','retracted')),
-  attempts INTEGER NOT NULL DEFAULT 0,
-  consent_at TEXT NOT NULL,
-  last_error TEXT,
-  cloud_response_json TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_cloud_outbox_status ON cloud_outbox(status, created_at);
 """
 
 #: inspect_records kind -> table, primary id column and filterable columns.
@@ -240,10 +223,15 @@ def _path_inside(root: Path, relative: str) -> Path:
 class CoreStore:
     """Owns the database connection, artifact files and staging directory."""
 
-    def __init__(self, home: str | os.PathLike[str] | None = None):
+    def __init__(self, home: str | os.PathLike[str] | None = None, *, read_only: bool = False):
         self.home = Path(home) if home else core_home()
         self.artifact_root = self.home / "artifacts"
         self.staging_root = self.home / "staging"
+        if read_only:
+            self.db = sqlite3.connect((self.home / "bittune.db").resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0, check_same_thread=False)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA query_only = ON")
+            return
         self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.artifact_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.staging_root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -338,6 +326,26 @@ class CoreStore:
                 usage['requests'] += reservation['requests']
         return usage
 
+    def scoped_result_ids(self, scope_hashes: set[str], session_id: str) -> dict[str, set[str]]:
+        """Restore identities produced by this native session, never an archive's references."""
+        ids = {"plans": set(), "services": set(), "records": set()}
+        runs = []
+        for row in self.db.execute("SELECT run_id FROM runs WHERE session_id = ? AND action_path = 'managed'", (session_id,)).fetchall():
+            run = self.get_run(row["run_id"])
+            if run["input"].get("_task_scope_hash") not in scope_hashes:
+                continue
+            runs.append(run["run_id"])
+            ids["records"].add(run["run_id"])
+            ids["records"].update(a["artifact_id"] for a in run["artifacts"])
+        if runs:
+            placeholders = ",".join("?" for _ in runs)
+            for kind, (table, column, _) in _FACT_TABLES.items():
+                for row in self.db.execute(f"SELECT {column} FROM {table} WHERE source_run_id IN ({placeholders})", runs).fetchall():
+                    fact = self.get_fact(kind, row[column])
+                    bucket = "plans" if kind == "deployment_plan" else "services" if kind == "service_instance" else "records"
+                    ids[bucket].add(fact["id"])
+        return ids
+
     def finish_run(self, run_id: str, status: str, observation: dict[str, Any]) -> None:
         if status not in RUN_STATUSES or status == "running":
             raise ContractError("invalid_input", "Run 终态必须是 completed、failed、cancelled 或 interrupted。", {"status": status})
@@ -413,24 +421,6 @@ class CoreStore:
         ).fetchall()
         return [self.get_run(row["run_id"]) for row in rows]
 
-    def latest_session_cloud_recommendation(self, session_id: str) -> dict[str, Any] | None:
-        """Gate authority: exact latest completed recommendation record in this session.
-
-        Do not implement the create gate by slicing `list_runs` — that window is
-        capped at 100 and will miss an older recommendation in a long session.
-        """
-        row = self.db.execute(
-            """SELECT run_id, tool_name FROM runs
-               WHERE session_id = ?
-                 AND tool_name IN ('record_cloud_recommendation', 'record_cloud_recommendation_outcome')
-                 AND status = 'completed'
-               ORDER BY finished_at DESC
-               LIMIT 1""",
-            (session_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        return {"run_id": row["run_id"], "tool_name": row["tool_name"]}
 
     @staticmethod
     def _verify_run_hashes(row: sqlite3.Row) -> None:
@@ -554,6 +544,26 @@ class CoreStore:
         rows = self.db.execute(
             "SELECT artifact_id, label, sha256, relative_path FROM artifacts WHERE run_id = ? ORDER BY created_at",
             (run_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_cost_artifacts(self, suite_ids: list[str] | None, limit: int, before: str | None = None) -> list[dict[str, Any]]:
+        clauses = ["a.label = 'token-cost-estimate'", "a.media_type = 'application/json'", "r.status = 'completed'", "r.action_path = 'managed'", "r.tool_name = 'benchmark_suite'", "json_extract(r.input_json, '$.intent') = 'cost_planning'"]
+        values: list[Any] = []
+        if suite_ids is not None:
+            if not suite_ids:
+                return []
+            clauses.append("json_extract(r.input_json, '$.suite_result_id') IN (" + ",".join("?" for _ in suite_ids) + ")")
+            values.extend(suite_ids)
+        if before:
+            cursor = self.db.execute("SELECT created_at FROM artifacts WHERE artifact_id = ? AND label = 'token-cost-estimate'", (before,)).fetchone()
+            if cursor is None:
+                raise ContractError("invalid_input", "成本历史游标不存在。")
+            clauses.append("(a.created_at < ? OR (a.created_at = ? AND a.artifact_id < ?))")
+            values.extend([cursor["created_at"], cursor["created_at"], before])
+        rows = self.db.execute(
+            "SELECT a.artifact_id,a.run_id,a.created_at,a.sha256,a.size_bytes,json_extract(r.input_json, '$.suite_result_id') AS source_suite FROM artifacts a JOIN runs r ON r.run_id = a.run_id WHERE " + " AND ".join(clauses) + " ORDER BY a.created_at DESC,a.artifact_id DESC LIMIT ?",
+            (*values, limit),
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -865,166 +875,3 @@ class CoreStore:
         }
 
     # -- cloud outbox ----------------------------------------------------
-
-    def outbox_put(self, payload: dict[str, Any], export_id: str, source_report_hash: str, consent_at: str) -> dict[str, Any]:
-        """Enqueue one consented export as `pending`; the id is unique."""
-        if not EXPORT_ID.match(export_id):
-            raise ContractError("invalid_input", "export_id 格式不合法。", {"export_id": export_id})
-        payload_json = canonical_json(payload)
-        if len(payload_json.encode("utf-8")) > MAX_EXPORT_PAYLOAD_BYTES:
-            raise ContractError("payload_too_large", "导出 payload 超过 256 KiB 上限。", {})
-        # The outbox hash uses the frozen cross-end numeric form so it matches
-        # the Cloud receipt content hash exactly.
-        content_hash = cloud_canonical_hash(payload)
-        row = self.db.execute("SELECT status FROM cloud_outbox WHERE export_id = ?", (export_id,)).fetchone()
-        if row is not None:
-            raise ContractError("state_conflict", f"export {export_id} 已存在（status={row['status']}）。", {"export_id": export_id})
-        now = utc_now()
-        self.db.execute(
-            "INSERT INTO cloud_outbox(export_id, source_report_hash, payload_json, content_hash, status, attempts, consent_at, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?)",
-            (export_id, source_report_hash, payload_json, content_hash, consent_at, now, now),
-        )
-        self.db.commit()
-        return self.outbox_get(export_id)
-
-    def outbox_get(self, export_id: str) -> dict[str, Any]:
-        if not EXPORT_ID.match(export_id):
-            raise ContractError("invalid_input", "export_id 格式不合法。", {"export_id": export_id})
-        row = self._outbox_row(export_id)
-        payload = json.loads(row["payload_json"])
-        if cloud_canonical_hash(payload) != row["content_hash"]:
-            raise ContractError("state_conflict", f"export {export_id} payload hash mismatch.", {"export_id": export_id})
-        return self._render_outbox(row, with_payload=True)
-
-    def outbox_list(self, status: str | None = None) -> list[dict[str, Any]]:
-        if status is not None and status not in ("pending", "sending", "sent", "failed", "cancelled", "retracted"):
-            raise ContractError("invalid_input", "outbox status filter 不合法。", {"status": status})
-        rows = self.db.execute(
-            "SELECT * FROM cloud_outbox WHERE (? IS NULL OR status = ?) ORDER BY created_at DESC LIMIT ?",
-            (status, status, 100),
-        ).fetchall()
-        return [self._render_outbox(row, with_payload=False) for row in rows]
-
-    def outbox_cancel(self, export_id: str) -> dict[str, Any]:
-        if not EXPORT_ID.match(export_id):
-            raise ContractError("invalid_input", "export_id 格式不合法。", {"export_id": export_id})
-        row = self._outbox_row(export_id)
-        if row["status"] != "pending":
-            raise ContractError("state_conflict", f"只有 pending 可以 cancel（当前 status={row['status']}）。", {"export_id": export_id})
-        cursor = self.db.execute(
-            "UPDATE cloud_outbox SET status = 'cancelled', updated_at = ? WHERE export_id = ? AND status = 'pending'",
-            (utc_now(), export_id),
-        )
-        self.db.commit()
-        if cursor.rowcount == 0:
-            raise ContractError("state_conflict", f"export {export_id} 在取消前状态已变化。", {"export_id": export_id})
-        return self.outbox_get(export_id)
-
-    def outbox_claim(self, export_id: str) -> dict[str, Any]:
-        """Atomically moves pending/failed -> sending; sending/sent cannot be
-        claimed again, cancelled/retracted are final."""
-        if not EXPORT_ID.match(export_id):
-            raise ContractError("invalid_input", "export_id 格式不合法。", {"export_id": export_id})
-        row = self._outbox_row(export_id)
-        if row["status"] == "sending" or row["status"] == "sent":
-            raise ContractError("state_conflict", f"export {export_id} 已处于 {row['status']}，不可重复 claim。", {"export_id": export_id})
-        if row["status"] in ("cancelled", "retracted"):
-            raise ContractError("state_conflict", f"export {export_id} 已 {row['status']}。", {"export_id": export_id})
-        cursor = self.db.execute(
-            "UPDATE cloud_outbox SET status = 'sending', attempts = attempts + 1, updated_at = ?"
-            " WHERE export_id = ? AND status IN ('pending', 'failed')",
-            (utc_now(), export_id),
-        )
-        self.db.commit()
-        if cursor.rowcount == 0:
-            raise ContractError("state_conflict", f"export {export_id} 在 claim 前状态已变化。", {"export_id": export_id})
-        return self.outbox_get(export_id)
-
-    def outbox_complete(self, export_id: str, cloud_response: dict[str, Any]) -> dict[str, Any]:
-        if not EXPORT_ID.match(export_id):
-            raise ContractError("invalid_input", "export_id 格式不合法。", {"export_id": export_id})
-        row = self._outbox_row(export_id)
-        if row["status"] != "sending":
-            raise ContractError("state_conflict", f"只有 sending 可以 complete（当前 status={row['status']}）。", {"export_id": export_id})
-        cursor = self.db.execute(
-            "UPDATE cloud_outbox SET status = 'sent', cloud_response_json = ?, updated_at = ? WHERE export_id = ? AND status = 'sending'",
-            (canonical_json(redact(cloud_response)), utc_now(), export_id),
-        )
-        self.db.commit()
-        if cursor.rowcount == 0:
-            raise ContractError("state_conflict", f"export {export_id} 在 complete 前状态已变化。", {"export_id": export_id})
-        return self.outbox_get(export_id)
-
-    def outbox_fail(self, export_id: str, last_error: str) -> dict[str, Any]:
-        if not EXPORT_ID.match(export_id):
-            raise ContractError("invalid_input", "export_id 格式不合法。", {"export_id": export_id})
-        row = self._outbox_row(export_id)
-        if row["status"] != "sending":
-            raise ContractError("state_conflict", f"只有 sending 可以 fail（当前 status={row['status']}）。", {"export_id": export_id})
-        message = redact_text(last_error)[:1000]
-        cursor = self.db.execute(
-            "UPDATE cloud_outbox SET status = 'failed', last_error = ?, updated_at = ? WHERE export_id = ? AND status = 'sending'",
-            (message, utc_now(), export_id),
-        )
-        self.db.commit()
-        if cursor.rowcount == 0:
-            raise ContractError("state_conflict", f"export {export_id} 在 fail 前状态已变化。", {"export_id": export_id})
-        return self.outbox_get(export_id)
-
-    def outbox_mark_retracted(self, export_id: str, cloud_response: dict[str, Any]) -> dict[str, Any]:
-        if not EXPORT_ID.match(export_id):
-            raise ContractError("invalid_input", "export_id 格式不合法。", {"export_id": export_id})
-        row = self._outbox_row(export_id)
-        if row["status"] == "retracted":
-            # Cloud retract is idempotent; a replayed local mark answers the
-            # current state so retry-after-sync-failure self-heals.
-            return self._render_outbox(row, with_payload=False)
-        if row["status"] != "sent":
-            raise ContractError("state_conflict", f"只有已发送的 export 可以撤回（当前 status={row['status']}）。", {"export_id": export_id})
-        cursor = self.db.execute(
-            "UPDATE cloud_outbox SET status = 'retracted', cloud_response_json = ?, updated_at = ? WHERE export_id = ? AND status = 'sent'",
-            (canonical_json(redact(cloud_response)), utc_now(), export_id),
-        )
-        self.db.commit()
-        if cursor.rowcount == 0:
-            raise ContractError("state_conflict", f"export {export_id} 在撤回前状态已变化。", {"export_id": export_id})
-        return self.outbox_get(export_id)
-
-    def outbox_recover(self) -> int:
-        """Any `sending` left by a dead session is stale (the Core is the only
-        queue holder) and becomes `failed` so it can be claimed again."""
-        now = utc_now()
-        cursor = self.db.execute(
-            "UPDATE cloud_outbox SET status = 'failed', last_error = ?, updated_at = ? WHERE status = 'sending'",
-            ("上次会话中断，发送状态回滚为 failed。", now),
-        )
-        self.db.commit()
-        return cursor.rowcount
-
-    def _outbox_row(self, export_id: str) -> sqlite3.Row:
-        row = self.db.execute("SELECT * FROM cloud_outbox WHERE export_id = ?", (export_id,)).fetchone()
-        if row is None:
-            raise ContractError("not_found", f"export {export_id} 不存在。", {"export_id": export_id}, remediation="用 cloud_outbox_list 查找待发送项。")
-        return row
-
-    @staticmethod
-    def _render_outbox(row: sqlite3.Row, with_payload: bool) -> dict[str, Any]:
-        rendered: dict[str, Any] = {
-            "export_id": row["export_id"],
-            "source_report_hash": row["source_report_hash"],
-            "content_hash": row["content_hash"],
-            "status": row["status"],
-            "attempts": row["attempts"],
-            "consent_at": row["consent_at"],
-            "last_error": row["last_error"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-            "cloud_response": json.loads(row["cloud_response_json"]) if row["cloud_response_json"] else None,
-        }
-        if with_payload:
-            # The payload is the whitelisted export projection; forbidden
-            # fields are refused at build time in cloud.py and re-verified
-            # through the content hash on every read.
-            rendered["payload"] = json.loads(row["payload_json"])
-        return rendered

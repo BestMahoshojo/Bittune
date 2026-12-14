@@ -159,12 +159,6 @@ def inspect_records(params: dict[str, Any], context: dict[str, Any]) -> dict[str
         scope = context.get("task_scope")
         allowed_ids = scope.allowed_record_ids(kind) if scope else None
         return {"records": store.list_facts(kind, limit=_limit(params), allowed_ids=allowed_ids, **filters)}
-    if kind == "cloud_outbox":
-        record_id = params.get("id")
-        if isinstance(record_id, str) and record_id:
-            return store.outbox_get(record_id)
-        status = params.get("status") if isinstance(params.get("status"), str) else None
-        return {"outbox": store.outbox_list(status)}
     raise ContractError("invalid_input", f"Unknown record kind {kind}.", {"kind": kind})
 
 

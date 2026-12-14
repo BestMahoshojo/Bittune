@@ -3,7 +3,7 @@
  * Must not call inspect_environment — that would create a Run.
  */
 import { probeCommand } from "../../cli/install/checks.ts";
-import { hostFromDoctor, type CloudState, type DockerState, type HostSegment, type HostStatusStore } from "./host-status.ts";
+import { hostFromDoctor, type DockerState, type HostSegment, type HostStatusStore } from "./host-status.ts";
 
 const PULSE_TIMEOUT_MS = 8_000;
 export const MANAGED_PULSE_MS = 8_000;
@@ -16,15 +16,12 @@ export interface PulseGpu {
 	utilization?: number;
 }
 
-export async function probeHostPulse(options: {
-	cloudStatus?: () => Promise<{ state: string }>;
-} = {}): Promise<HostSegment> {
-	const fallback = hostFromDoctor({ gpuNames: [], docker: "down", cloud: "local" });
-	const work = Promise.all([probeGpus(), probeDocker(), probeCloud(options.cloudStatus)]).then(([gpus, docker, cloud]) =>
+export async function probeHostPulse(): Promise<HostSegment> {
+	const fallback = hostFromDoctor({ gpuNames: [], docker: "down" });
+	const work = Promise.all([probeGpus(), probeDocker()]).then(([gpus, docker]) =>
 		hostFromDoctor({
 			gpuNames: gpus.map((gpu) => gpu.name),
 			docker,
-			cloud,
 			...aggregateVram(gpus),
 		}),
 	);
@@ -99,7 +96,6 @@ export function mergePulseGpus(current: HostSegment, gpus: readonly PulseGpu[]):
 	return hostFromDoctor({
 		gpuNames: gpus.map((gpu) => gpu.name),
 		docker: current.docker,
-		cloud: current.cloud,
 		coreDown: current.coreDown,
 		vramTotal: vram.vramTotal ?? current.vramTotal,
 		vramUsed: vram.vramUsed ?? current.vramUsed,
@@ -177,16 +173,6 @@ async function probeDocker(): Promise<DockerState> {
 		return result.ok ? "ready" : "down";
 	} catch {
 		return "down";
-	}
-}
-
-async function probeCloud(cloudStatus?: () => Promise<{ state: string }>): Promise<CloudState> {
-	if (!cloudStatus) return "local";
-	try {
-		const status = await cloudStatus();
-		return status.state === "connected" ? "connected" : "local";
-	} catch {
-		return "local";
 	}
 }
 

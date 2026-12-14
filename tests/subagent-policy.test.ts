@@ -625,7 +625,6 @@ test("spike: fourth investigate fails before the first await", async () => {
 						host: hostFromDoctor({
 							gpuNames: ["NVIDIA GeForce RTX 5090"],
 							docker: "ready",
-							cloud: "local",
 							vramTotal: 32607,
 							vramUsed: 8397,
 						}),
@@ -636,14 +635,13 @@ test("spike: fourth investigate fails before the first await", async () => {
 				assert.match(pack, /本机 RTX 5090 8\.2\/32G · Docker 就绪/);
 				assert.match(pack, /受管服务 vLLM 就绪/);
 				assert.match(pack, /线索路径 \/var\/log\/bittune\.log/);
-				assert.equal(formatScoutContextPack({ host: { gpuText: COPY.probing, docker: "unknown", cloud: "local" }, service: { kind: "unseen" } }), "");
+				assert.equal(formatScoutContextPack({ host: { gpuText: COPY.probing, docker: "unknown" }, service: { kind: "unseen" } }), "");
 				const prompts: string[] = [];
 				const store = new HostStatusStore();
 				store.patch({
 					host: hostFromDoctor({
 						gpuNames: ["NVIDIA GeForce RTX 5090"],
 						docker: "ready",
-						cloud: "local",
 						vramTotal: 32607,
 					}),
 					service: { kind: "none" },

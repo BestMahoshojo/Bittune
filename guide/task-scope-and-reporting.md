@@ -30,10 +30,10 @@ Core启动时验证并固定配置；无效配置报错，不退回无限制模�
   它不是整个文件系统只读，Run与失败证据继续留存。
 - `record_ids`选择允许读取/引用的已有归档，新写事实自动可读。继承选定报告可以复用其已有归档引用，
   这不会授权操作关联服务。inspect_records省略id时可在对应授权集合内检索事实（计划用plan_ids、服务用service_instance_ids、其它事实用record_ids），过滤和LIMIT均在集合内生效。
-  空集合返回空列表；run/artifact/cloud_outbox仍需具体授权ID；读取结果不会扩大授权。不授权外部推理端点。
+  空集合返回空列表；run/artifact仍需具体授权ID；读取结果不会扩大授权。不授权外部推理端点。
 - 通用read只允许`read_paths`中的精确已有文件实路径，目录和受管配置/证据根不开放；edit/write关闭。
   Bash只开放系统提示列出的两条固定nvidia-smi占用查询。Docker、解释器、管道、包装命令及未知shell均拒绝。
-  本模式不临时放宽镜像/模型准备权限，不注册Cloud工具或investigate。
+  本模式不临时放宽镜像/模型准备权限，不注册investigate。
 
 通用工具完成后会等待Core摄入，并在工具结果末尾追加`Bittune evidence`中的真实`run_id`和`artifact_refs`，
 可用于inspect_records回读和报告引用。文件read不会额外复制文件正文到Artifact；有Run而无Artifact是正常情况。

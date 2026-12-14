@@ -23,8 +23,7 @@ export const COPY = {
 		dockerReady: "Docker 就绪",
 		dockerDown: "Docker 未就绪",
 		dockerUnknown: "Docker 未知",
-		cloudLocal: "仅本机",
-		cloudConnected: "已连 Cloud",
+		local: "仅本机",
 		coreDown: "本机服务暂时不可用",
 	},
 	service: {
@@ -80,7 +79,6 @@ export const COPY = {
 					investigateCancelled: "排查已取消。",
 					investigateFailed: "排查未能完成。",
 					investigateLimit: "排查已达到步数上限。",
-					cloudRecommendRequired: "先向云端问这台机器的先验（短名单或布局），再创建部署计划。",
 				},
 	working: "正在处理…",
 	thinking: "正在思考…",
@@ -142,12 +140,6 @@ export const DEPLOY_ACTION_LABELS: Record<string, string> = {
 	recover: "恢复服务",
 };
 
-export const CLOUD_TOOL_LABELS: Record<string, string> = {
-	cloud_device: "连接 Cloud",
-	cloud_recommend: "查询 Cloud 经验",
-	cloud_experience: "整理经验摘要",
-};
-
 export const INVESTIGATE_LABEL = "排查";
 
 export function toolLabel(name: string, action?: string): string {
@@ -156,14 +148,12 @@ export function toolLabel(name: string, action?: string): string {
 	return (
 		GENERIC_TOOL_LABELS[name as keyof typeof GENERIC_TOOL_LABELS] ??
 		MANAGED_TOOL_LABELS[name] ??
-		CLOUD_TOOL_LABELS[name] ??
 		(name === "investigate" ? INVESTIGATE_LABEL : name)
 	);
 }
 
 const TOOL_NAME_TOKENS = [
 	...Object.keys(MANAGED_TOOL_LABELS),
-	...Object.keys(CLOUD_TOOL_LABELS),
 	"investigate",
 ].sort((left, right) => right.length - left.length);
 

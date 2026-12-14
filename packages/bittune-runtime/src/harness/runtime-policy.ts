@@ -22,7 +22,7 @@ export type PolicyDecision = "allow" | "ask" | "deny";
  * `explicit` gates host/network side effects and can never be skipped by the
  * approval preference; `ordinary` asks (unknown commands, file writes outside
  * the workspace) may honor session/global skip. It never enters Core, the
- * session transcript or any Cloud payload.
+ * session transcript or untrusted tool output.
  */
 export interface PolicyOutcome {
 	decision: PolicyDecision;

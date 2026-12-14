@@ -52,28 +52,3 @@ test("install rejects positional payloads and unknown flags", () => {
 	assert.throws(() => parseBittuneCliArguments(["install", "/tmp/b.tgz"]), /Unknown option/);
 	assert.throws(() => parseBittuneCliArguments(["install", "--wat"]), /Unknown option/);
 });
-
-test("the cloud subcommand parses configure, connect, status, disconnect and mode", () => {
-	const configure = parseBittuneCliArguments(["cloud", "configure", "--profile", "official"]);
-	assert.equal(configure.kind, "cloud");
-	if (configure.kind === "cloud") {
-		assert.equal(configure.subcommand.name, "configure");
-		if (configure.subcommand.name === "configure") assert.equal(configure.subcommand.profile, "official");
-	}
-	const connect = parseBittuneCliArguments(["cloud", "connect", "--profile", "official"]);
-	assert.equal(connect.kind, "cloud");
-	const status = parseBittuneCliArguments(["cloud", "status"]);
-	assert.equal(status.kind, "cloud");
-	const disconnect = parseBittuneCliArguments(["cloud", "disconnect"]);
-	assert.equal(disconnect.kind, "cloud");
-	const mode = parseBittuneCliArguments(["cloud", "mode", "local_only"]);
-	assert.equal(mode.kind, "cloud");
-	if (mode.kind === "cloud" && mode.subcommand.name === "mode") assert.equal(mode.subcommand.value, "local_only");
-});
-
-test("cloud argument validation rejects bad usage", () => {
-	assert.throws(() => parseBittuneCliArguments(["cloud", "configure"]), /--profile or --profile-file/);
-	assert.throws(() => parseBittuneCliArguments(["cloud", "mode", "sometimes"]), /Unknown cloud mode/);
-	assert.throws(() => parseBittuneCliArguments(["cloud", "configure", "--profile", "official", "--profile-file", "x.json"]), /mutually exclusive/);
-	assert.throws(() => parseBittuneCliArguments(["cloud", "status", "extra"]), /does not accept arguments/);
-});

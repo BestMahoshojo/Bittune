@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 TESTS_ROOT = Path(__file__).resolve().parent
@@ -13,7 +14,7 @@ sys.path.insert(0, str(TESTS_ROOT))
 
 from bittune_core.adapters import require_adapter  # noqa: E402
 from bittune_core.contracts import ContractError  # noqa: E402
-from bittune_core.plans import _normalize_model_ref, _normalize_runtime_spec, plan_deployment, resolve_model_snapshot, model_path_in_container  # noqa: E402
+from bittune_core.plans import _normalize_model_ref, _normalize_runtime_spec, plan_deployment, resolve_image, resolve_model_snapshot, model_path_in_container  # noqa: E402
 from bittune_core.store import CoreStore  # noqa: E402
 from test_services_fake_docker import TWO_GPUS, FakeCore, plan_create_request  # noqa: E402
 
@@ -60,6 +61,40 @@ class PlanContractTest(unittest.TestCase):
         with self.assertRaises(ContractError) as raised:
             _normalize_runtime_spec({"schema_version": 1, "runtime_kind": "vllm", "image_repository": "vllm/vllm-openai", "image_digest": "sha256:" + "0" * 64})
         self.assertEqual(raised.exception.code, "invalid_input")
+
+    def test_local_image_id_requires_matching_id_and_repository(self) -> None:
+        image_id = "sha256:" + "a" * 64
+        spec = _normalize_runtime_spec({
+            "schema_version": 1, "runtime_kind": "vllm",
+            "image_repository": "vllm/vllm-openai", "image_id": image_id,
+        })
+        image = {"Id": image_id, "RepoTags": ["vllm/vllm-openai:v0.33.0"], "RepoDigests": []}
+        with patch("bittune_core.plans.run_command") as docker:
+            docker.return_value = {"exit_code": 0, "stdout": json.dumps(image)}
+            self.assertEqual(resolve_image(spec, None)["run_reference"], image_id)
+            self.assertEqual(docker.call_args.args[0][3], image_id)
+            image["RepoTags"] = ["other/image:v0.33.0"]
+            docker.return_value["stdout"] = json.dumps(image)
+            self.assertIsNone(resolve_image(spec, None))
+        with self.assertRaises(ContractError):
+            _normalize_runtime_spec({**spec, "image_digest": image_id})
+
+    def test_vllm_optional_builtin_parsers_require_image_flags(self) -> None:
+        adapter = require_adapter("vllm")
+        flags = ["--enable-auto-tool-choice", "--tool-call-parser", "--reasoning-parser"]
+        self.assertEqual(adapter.compile_engine_args({}, flags), [])
+        config = {"tool_call_parser": "qwen3_xml", "reasoning_parser": "qwen3"}
+        self.assertEqual(adapter.compile_engine_args(config, flags), [
+            "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_xml", "--reasoning-parser", "qwen3",
+        ])
+        with self.assertRaises(ContractError):
+            adapter.compile_engine_args(config, flags[1:])
+
+    def test_vllm_prefix_cache_disable_uses_supported_cli_alias(self) -> None:
+        adapter = require_adapter("vllm")
+        config = {"enable_prefix_caching": False}
+        for alias in ("--no-enable-prefix-caching", "--disable-prefix-caching"):
+            self.assertEqual(adapter.compile_engine_args(config, [alias]), [alias])
 
     def test_local_frozen_plan_refuses_changed_weights_at_start(self) -> None:
         from bittune_core.services import deploy_service
@@ -263,65 +298,6 @@ class PlanContractTest(unittest.TestCase):
         ).fetchone()
         self.assertIsNone(row)
 
-    def test_cloud_prior_requires_a_recorded_attempt(self) -> None:
-        from bittune_core.cloud import record_cloud_recommendation, record_cloud_recommendation_outcome
-
-        request = plan_create_request(None)
-        request["prior_source"] = "cloud"
-        with self.assertRaises(ContractError) as raised:
-            self.core.request(plan_deployment, request)
-        self.assertEqual(raised.exception.code, "invalid_input")
-        self.assertIn("必须引用一条 cloud-recommendation 工件", raised.exception.message)
-        outcome = self.core.request(record_cloud_recommendation_outcome, {
-            "request_hash": "sha256:" + "a" * 64,
-            "environment_hash": "sha256:" + "b" * 64,
-            "target_hash": "sha256:" + "c" * 64,
-            "constraints_hash": "sha256:" + "d" * 64,
-            "outcome": "transport_error",
-        })["data"]
-        request["recommendation_artifact_id"] = outcome["artifact_id"]
-        with self.assertRaises(ContractError) as raised:
-            self.core.request(plan_deployment, request)
-        self.assertIn("没有这条 Cloud 推荐工件", raised.exception.message)
-        request["recommendation_artifact_id"] = "artifact-" + "0" * 32
-        with self.assertRaises(ContractError) as raised:
-            self.core.request(plan_deployment, request)
-        self.assertIn("没有这条 Cloud 推荐工件", raised.exception.message)
-        recorded = self.core.request(record_cloud_recommendation, {
-            "response": {
-                "schema_version": "recommendation-v2",
-                "rules_version": "serving_search-v1",
-                "request_id": "req-0123456789abcdef0123456789abcdef",
-                "request_hash": "sha256:" + "e" * 64,
-                "measurement_basis": ["catalog"],
-                "candidates": [],
-            },
-            "request_hash": "sha256:" + "e" * 64,
-            "environment_hash": "sha256:" + "f" * 64,
-            "target_hash": "sha256:" + "f" * 64,
-            "constraints_hash": "sha256:" + "f" * 64,
-        })["data"]
-        request["recommendation_artifact_id"] = recorded["artifact_id"]
-        created = self.core.request(plan_deployment, request)["data"]["plan"]
-        self.assertEqual(created["prior_source"], "cloud")
-        self.assertEqual(created["recommendation_artifact_id"], recorded["artifact_id"])
-        stray = plan_create_request(None)
-        stray["recommendation_artifact_id"] = recorded["artifact_id"]
-        with self.assertRaises(ContractError) as raised:
-            self.core.request(plan_deployment, stray)
-        self.assertIn("只在 prior_source=cloud 时填写", raised.exception.message)
-
-    def test_reproduction_prior_requires_the_runtime_flag(self) -> None:
-        request = plan_create_request(None)
-        request["prior_source"] = "reproduction"
-        with self.assertRaises(ContractError) as raised:
-            self.core.request(plan_deployment, request)
-        self.assertIn("reproduction 只由复现旗标写入", raised.exception.message)
-        request["reproduction_authorized"] = True
-        created = self.core.request(plan_deployment, request)["data"]["plan"]
-        self.assertEqual(created["prior_source"], "reproduction")
-        self.assertNotIn("reproduction_authorized", created)
-
     def test_validate_and_freeze_reject_create_only_fields(self) -> None:
         snapshot_id = self.snapshot_id()
         plan_id = self.frozen_plan(snapshot_id)
@@ -336,6 +312,22 @@ class PlanContractTest(unittest.TestCase):
             self.assertIn("不接收 prior_source、based_on_plan_id 或 recommendation_artifact_id", raised.exception.message)
         after = self.core.store.get_fact("deployment_plan", plan_id)
         self.assertEqual(after["content_hash"], before["content_hash"])
+
+    def test_derived_goal_is_not_a_serving_override(self) -> None:
+        base = self.core.request(plan_deployment, {
+            **plan_create_request(self.snapshot_id()), "serving_spec": {"max_num_seqs": 8, "gpu_device_ids": [1]},
+        })["data"]["plan"]
+        request = {"action": "create", "prior_source": "none", "based_on_plan_id": base["plan_id"], "goal": "max_num_seqs=16"}
+        copied = self.core.request(plan_deployment, request)
+        self.assertEqual(copied["data"]["plan"]["serving_spec"]["max_num_seqs"], 8)
+        self.assertIn("serving_spec", copied["warnings"][0])
+        partial = self.core.request(plan_deployment, {**request, "serving_spec": {"max_num_seqs": 16}})
+        self.assertIn("gpu_device_ids", partial["warnings"][0])
+        updated = self.core.request(plan_deployment, {
+            **request, "serving_spec": {**base["serving_spec"], "max_num_seqs": 16},
+        })
+        self.assertEqual(updated["data"]["plan"]["serving_spec"]["max_num_seqs"], 16)
+        self.assertNotIn("warnings", updated)
 
     def test_based_on_plan_copies_into_a_new_draft(self) -> None:
         snapshot_id = self.snapshot_id()

@@ -1,3 +1,4 @@
+import type {SecurityMode} from "../harness/security.ts";
 export interface BittuneConfigureOptions {
 	baseUrl?: string;
 	modelId?: string;
@@ -6,6 +7,9 @@ export interface BittuneConfigureOptions {
 }
 
 export interface BittuneInstallOptions {
+  softwareOnly?:boolean;
+	listBackups?: boolean;
+	rollbackId?: string;
 	checkOnly: boolean;
 	json: boolean;
 	yes: boolean;
@@ -20,22 +24,14 @@ export interface BittuneInstallOptions {
 	coreWheelDir?: string;
 }
 
-export type CloudCliSubcommand =
-	| { name: "configure"; profile?: string; profileFile?: string; devCa?: string }
-	| { name: "connect"; profile?: string }
-	| { name: "status" }
-	| { name: "disconnect" }
-	| { name: "mode"; value: "cloud_preferred" | "local_only" };
-
 export type BittuneCliInvocation =
 	| { kind: "help" }
-	| { kind: "version" }
+	| { kind: "version"; json?: boolean }
 	| { kind: "doctor" }
 	| { kind: "install"; options: BittuneInstallOptions }
 	| { kind: "configure"; options: BittuneConfigureOptions }
-	| { kind: "cloud"; subcommand: CloudCliSubcommand }
-	| { kind: "reproduce"; file: string }
-	| { kind: "interactive"; sessionId?: string; message?: string };
+	| { kind: "interactive"; sessionId?: string; message?: string; securityMode?:SecurityMode }
+ | {kind:"workflow";command:string;args:string[]};
 
 const CONFIGURE_OPTIONS: Readonly<Record<string, keyof BittuneConfigureOptions>> = {
 	"--base-url": "baseUrl",
@@ -81,10 +77,10 @@ function parseInteractive(args: string[]): BittuneCliInvocation {
 	const messages: string[] = [];
 	for (let index = 0; index < args.length; index += 1) {
 		const arg = args[index]!;
-		if (arg === "--session") {
-			if (values.has(arg)) throw usageError("Option \"--session\" may only be specified once.");
+		if (arg === "--session" || arg === "--approval") {
+			if (values.has(arg)) throw usageError(`Option "${arg}" may only be specified once.`);
 			const value = args[index + 1];
-			if (value === undefined || value.startsWith("-")) throw usageError("Option \"--session\" requires a value.");
+			if (value === undefined || value.startsWith("-")) throw usageError(`Option "${arg}" requires a value.`);
 			values.set(arg, value);
 			index += 1;
 			continue;
@@ -93,19 +89,13 @@ function parseInteractive(args: string[]): BittuneCliInvocation {
 		messages.push(arg);
 	}
 	const sessionId = values.get("--session");
+ const securityMode=values.get("--approval");if(securityMode&&!["manual","agent","full"].includes(securityMode))throw usageError("审批策略必须为manual、agent或full。");
 	return {
 		kind: "interactive",
+        ...(securityMode?{securityMode:securityMode as SecurityMode}:{}),
 		...(sessionId ? { sessionId } : {}),
 		...(messages.length > 0 ? { message: messages.join(" ") } : {}),
 	};
-}
-
-function parseReproduce(args: string[]): BittuneCliInvocation {
-	if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) return { kind: "help" };
-	const values = parseOptions(args, new Set(["--file"]), "bittune reproduce");
-	const file = values.get("--file");
-	if (!file) throw usageError("bittune reproduce requires --file <path>.");
-	return { kind: "reproduce", file };
 }
 
 function parseInstall(args: string[]): BittuneCliInvocation {
@@ -120,6 +110,9 @@ function parseInstall(args: string[]): BittuneCliInvocation {
 			return next;
 		};
 		switch (arg) {
+      case "--software-only": options.softwareOnly = true; break;
+			case "--list-backups": options.listBackups = true; break;
+			case "--rollback": options.rollbackId = value(); break;
 			case "--check-only": options.checkOnly = true; break;
 			case "--json": options.json = true; break;
 			case "--yes": options.yes = true; break;
@@ -132,63 +125,9 @@ function parseInstall(args: string[]): BittuneCliInvocation {
 			default: throw usageError(`Unknown option \"${arg}\" for bittune install.`);
 		}
 	}
+	if(options.listBackups&&options.rollbackId)throw usageError("--list-backups与--rollback只能选择一个。");
+	if((options.listBackups||options.rollbackId)&&(options.packagePath||options.bundleDir||options.stageDir||options.requirementsPath||options.coreWheelDir))throw usageError("软件回退命令不能同时提供新的安装源。");
 	return { kind: "install", options };
-}
-
-const CLOUD_CONFIGURE_OPTIONS: Readonly<Record<string, "profile" | "profileFile" | "devCa">> = {
-	"--profile": "profile",
-	"--profile-file": "profileFile",
-	"--dev-ca": "devCa",
-};
-
-function parseCloud(args: string[]): BittuneCliInvocation {
-	const [subcommand, ...rest] = args;
-	if (subcommand === undefined) throw usageError("Usage: bittune cloud <configure|connect|status|disconnect|mode>.");
-	switch (subcommand) {
-		case "configure": {
-			const values = parseOptions(rest, new Set(Object.keys(CLOUD_CONFIGURE_OPTIONS)), "bittune cloud configure");
-			const options: { profile?: string; profileFile?: string; devCa?: string } = {};
-			for (const [flag, key] of Object.entries(CLOUD_CONFIGURE_OPTIONS)) {
-				const value = values.get(flag);
-				if (value !== undefined) options[key] = value;
-			}
-			if (!options.profile && !options.profileFile) {
-				throw usageError("bittune cloud configure requires --profile or --profile-file.");
-			}
-			if (options.profile && options.profileFile) {
-				throw usageError("--profile and --profile-file are mutually exclusive.");
-			}
-			return { kind: "cloud", subcommand: { name: "configure", ...options } };
-		}
-		case "connect": {
-			const values = parseOptions(rest, new Set(["--profile"]), "bittune cloud connect");
-			return { kind: "cloud", subcommand: { name: "connect", profile: values.get("--profile") } };
-		}
-		case "status":
-			if (rest.length > 0) throw usageError("The cloud status command does not accept arguments.");
-			return { kind: "cloud", subcommand: { name: "status" } };
-		case "disconnect":
-			if (rest.length > 0) throw usageError("The cloud disconnect command does not accept arguments.");
-			return { kind: "cloud", subcommand: { name: "disconnect" } };
-		case "mode": {
-			if (rest.length !== 1) throw usageError(`Usage: bittune cloud mode <cloud_preferred|local_only>.`);
-			const value = rest[0];
-			if (value !== "cloud_preferred" && value !== "local_only") {
-				throw usageError(`Unknown cloud mode \"${value}\".`);
-			}
-			return { kind: "cloud", subcommand: { name: "mode", value } };
-		}
-		default:
-			throw usageError(`Unknown cloud command \"${subcommand}\".`);
-	}
-}
-
-function parseBittuneCliArgumentsInner(command: string, rest: string[]): BittuneCliInvocation | undefined {
-	if (command === "configure") return parseConfigure(rest);
-	if (command === "install") return parseInstall(rest);
-	if (command === "cloud") return parseCloud(rest);
-	if (command === "reproduce") return parseReproduce(rest);
-	return undefined;
 }
 
 export function parseBittuneCliArguments(argv: string[]): BittuneCliInvocation {
@@ -199,11 +138,13 @@ export function parseBittuneCliArguments(argv: string[]): BittuneCliInvocation {
 		return { kind: "help" };
 	}
 	if (command === "--version" || command === "-v" || command === "version") {
+		if(args.length===1&&args[0]==="--json")return {kind:"version",json:true};
 		if (args.length > 0) throw usageError(`Unexpected argument \"${args[0]}\" for version.`);
 		return { kind: "version" };
 	}
-	const named = parseBittuneCliArgumentsInner(command, args);
-	if (named) return named;
+	if (command === "configure") return parseConfigure(args);
+	if (command === "install") return parseInstall(args);
+	if(["task","runtime","tune","accept","report","compare","security","backup","governance"].includes(command))return {kind:"workflow",command,args};
 	if (command === "doctor") {
 		if (args.length > 0) throw usageError("The doctor command does not accept arguments.");
 		return { kind: "doctor" };

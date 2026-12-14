@@ -297,8 +297,6 @@ export interface InteractiveModeOptions {
 	autoTrustOnReloadCwd?: string;
 		/** Initial message to send on startup (can include @file content) */
 		initialMessage?: string;
-		/** Mirror of the factory flag; not gate authority and never inferred from initialMessage. */
-		reproductionSession?: boolean;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
 	/** Additional messages to send after the initial message */

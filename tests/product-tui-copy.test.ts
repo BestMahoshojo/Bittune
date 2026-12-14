@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-	CLOUD_TOOL_LABELS,
 	COPY,
 	DEPLOY_ACTION_LABELS,
 	GENERIC_TOOL_LABELS,
@@ -65,18 +64,13 @@ test("product copy: 第 10 节对照表的使用者句子齐全", () => {
 	assert.equal(toolLabel("write_report"), "写报告");
 	assert.equal(toolLabel("inspect_service"), "查看服务");
 	assert.equal(toolLabel("inspect_records"), "查阅记录");
-	assert.equal(toolLabel("cloud_device"), "连接 Cloud");
-	assert.equal(toolLabel("cloud_recommend"), "查询 Cloud 经验");
-	assert.equal(toolLabel("cloud_experience"), "整理经验摘要");
 	assert.equal(toolLabel("investigate"), INVESTIGATE_LABEL);
 		assert.equal(COPY.confirm.policy, "需要确认");
 		assert.equal(COPY.confirm.investigate, "排查需要确认");
 		assert.equal(COPY.confirm.managed, "将在本机执行");
 		assert.equal(COPY.errors.coreBusy, "正在执行上一项本机操作，请稍候。");
 		assert.equal(COPY.errors.coreUnavailable, "本机服务暂时不可用。");
-		assert.equal(COPY.errors.cloudRecommendRequired, "先向云端问这台机器的先验（短名单或布局），再创建部署计划。");
-	assert.equal(COPY.host.cloudConnected, "已连 Cloud");
-	assert.equal(COPY.host.cloudLocal, "仅本机");
+	assert.equal(COPY.host.local, "仅本机");
 		assert.equal(COPY.errors.unknownCommand, "这不是本产品提供的操作。");
 		assert.equal(COPY.errors.investigateCancelled, "排查已取消。");
 		assert.equal(COPY.errors.investigateFailed, "排查未能完成。");
@@ -92,7 +86,6 @@ test("product copy: 第 10 节对照表的使用者句子齐全", () => {
 	assert.equal(GENERIC_TOOL_LABELS.read, "读取");
 	assert.equal(PLAN_ACTION_LABELS.freeze, "固化方案");
 	assert.equal(DEPLOY_ACTION_LABELS.start, "启动服务");
-	assert.equal(CLOUD_TOOL_LABELS.cloud_device, "连接 Cloud");
 	assert.equal(MANAGED_TOOL_LABELS.inspect_environment, "检查本机环境");
 });
 
@@ -105,7 +98,6 @@ test("product copy: 禁止列表不得出现在 copy 模块导出的字符串值
 		MANAGED_TOOL_LABELS,
 		PLAN_ACTION_LABELS,
 		DEPLOY_ACTION_LABELS,
-		CLOUD_TOOL_LABELS,
 		INVESTIGATE_LABEL,
 	});
 	for (const banned of FORBIDDEN) {
@@ -119,7 +111,6 @@ test("product copy: 禁止列表不得出现在 copy 模块导出的字符串值
 		const files = [
 			"packages/bittune-runtime/src/harness/extension.ts",
 			"packages/bittune-runtime/src/harness/managed-tools.ts",
-			"packages/bittune-runtime/src/harness/cloud-tools.ts",
 			"packages/bittune-runtime/src/harness/core-client.ts",
 			"packages/bittune-runtime/src/core/slash-commands.ts",
 			"packages/bittune-runtime/src/core/bittune-product-policy.ts",
@@ -137,8 +128,6 @@ test("product copy: 禁止列表不得出现在 copy 模块导出的字符串值
 			"This command is not available in Bittune",
 			"Direct shell commands are not available in Bittune",
 			"完整结果与内部 ID 见展开的诊断详情。",
-			"cloud_experience(send",
-			"core_busy:",
 			"core_unavailable:",
 		];
 		for (const file of files) {

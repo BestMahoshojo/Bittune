@@ -9,7 +9,6 @@ import { test } from "node:test";
 import { COPY, GENERIC_TOOL_LABELS, humanizeUserText, toolLabel } from "../packages/bittune-runtime/src/harness/tui/copy.ts";
 import { CoreError } from "../packages/bittune-runtime/src/harness/core-client.ts";
 import { createManagedTools, MANAGED_TOOL_DESCRIPTIONS, summarizeManagedResult } from "../packages/bittune-runtime/src/harness/managed-tools.ts";
-import { CLOUD_TOOL_DESCRIPTIONS, candidateByline, createCloudTools, experiencePreviewLines } from "../packages/bittune-runtime/src/harness/cloud-tools.ts";
 import { BITTUNE_SYSTEM_PROMPT, BITTUNE_SYSTEM_PROMPT_MARKER } from "../packages/bittune-runtime/src/harness/system-prompt.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../packages/bittune-runtime/src/core/slash-commands.ts";
 import { createReadToolDefinition } from "../packages/bittune-runtime/src/core/tools/read.ts";
@@ -44,14 +43,13 @@ test("harness user copy: 无 summary 时给出可读标题而不是 JSON 直出"
 
 test("harness user copy: inspect_records 原生返回（无 run 封装）也能生成摘要", () => {
 	assert.ok(summarizeManagedResult("inspect_records", {}, { runs: [{}, {}] }).includes("2 条 Run 记录"));
-	assert.ok(summarizeManagedResult("inspect_records", {}, { outbox: [{}] }).includes("1 条待发送记录"));
 	const artifact = summarizeManagedResult("inspect_records", {}, { artifact_id: "artifact-1", label: "report.md" });
 	assert.ok(artifact.includes("report.md"));
 	});
 
-		test("runtime prompt: 系统提示词不带内部协议术语且版本已冻结为 v9", () => {
+		test("runtime prompt: 系统提示词不带内部协议术语且版本已冻结为 v15", () => {
 			assert.ok(BITTUNE_SYSTEM_PROMPT.includes(BITTUNE_SYSTEM_PROMPT_MARKER));
-			assert.equal(BITTUNE_SYSTEM_PROMPT_MARKER, "<!-- bittune-system-prompt:v12 -->");
+			assert.equal(BITTUNE_SYSTEM_PROMPT_MARKER, "<!-- bittune-system-prompt:v15 -->");
 			const internalTerms = [
 				"plan_deployment",
 				"cloud_preferred",
@@ -73,13 +71,6 @@ test("harness user copy: inspect_records 原生返回（无 run 封装）也能�
 			assert.ok(/only if no\s+matching skill exists/.test(BITTUNE_SYSTEM_PROMPT));
 			assert.ok(!BITTUNE_SYSTEM_PROMPT.includes("ask Cloud for a shortlist or layout before creating"));
 			assert.ok(!BITTUNE_SYSTEM_PROMPT.includes("Sweep numbers appear only through report references"));
-			assert.ok(BITTUNE_SYSTEM_PROMPT.includes("It is not a SKU guarantee"));
-			assert.ok(BITTUNE_SYSTEM_PROMPT.includes("there is no simulated data for this kind of"));
-			assert.ok(BITTUNE_SYSTEM_PROMPT.includes("Do not call it a simulation failure"));
-			assert.ok(BITTUNE_SYSTEM_PROMPT.includes("simulated mean"));
-			assert.ok(BITTUNE_SYSTEM_PROMPT.includes("not p99"));
-				assert.ok(BITTUNE_SYSTEM_PROMPT.includes("Never invent, hand-fill"));
-				assert.ok(/Do not imply the\s+local Core is broken/.test(BITTUNE_SYSTEM_PROMPT));
 			assert.ok(!BITTUNE_SYSTEM_PROMPT.includes("NVIDIA"));
 			assert.ok(!BITTUNE_SYSTEM_PROMPT.includes("AISimulate"));
 			assert.ok(!BITTUNE_SYSTEM_PROMPT.includes("aisimulate"));
@@ -92,38 +83,6 @@ test("harness user copy: inspect_records 原生返回（无 run 封装）也能�
 		assert.ok(!text.includes("完整结果与内部 ID"), text);
 		assert.ok(!text.includes("诊断详情"), text);
 		assert.equal(text, "已检查本机硬件。");
-	});
-
-		test("harness user copy: cloud_recommend 候选来源 byline 区分历史、模拟和目录", () => {
-			assert.equal(candidateByline("account_success"), "你的历史成功经验");
-			assert.equal(candidateByline("predicted_search"), "模拟预测（均值，须本机实测）");
-			assert.equal(candidateByline("predicted_score"), "模拟预测（均值，须本机实测）");
-			assert.equal(candidateByline("catalog"), "官方目录");
-			assert.equal(candidateByline("coverage"), "覆盖说明");
-		});
-
-	test("harness user copy: 经验预览不把 content_hash 写进默认正文", () => {
-		const lines = experiencePreviewLines({
-			content_hash: "abc123deadbeef",
-			display: { defaults: { visibility_scope: "private", author_display: "anonymous" } },
-		});
-		const text = lines.join("\n");
-		assert.ok(!text.includes("content_hash"));
-		assert.ok(!text.includes("abc123deadbeef"));
-		assert.ok(text.includes("上传预览"));
-	});
-
-	test("harness user copy: 受管与 Cloud 卡片标题为人话", () => {
-		const managed = createManagedTools({ client: () => undefined });
-		assert.equal(managed.find((tool) => tool.name === "inspect_environment")?.label, toolLabel("inspect_environment"));
-		assert.equal(managed.find((tool) => tool.name === "plan_deployment")?.label, toolLabel("plan_deployment"));
-		assert.equal(managed.find((tool) => tool.name === "deploy_service")?.label, toolLabel("deploy_service"));
-		const cloud = createCloudTools({
-			bridge: {} as never,
-			client: () => undefined,
-		});
-		assert.equal(cloud.find((tool) => tool.name === "cloud_device")?.label, toolLabel("cloud_device"));
-		assert.equal(cloud.find((tool) => tool.name === "cloud_experience")?.label, toolLabel("cloud_experience"));
 	});
 
 	test("harness user copy: 通用工具卡片标题为中文名", () => {
@@ -172,23 +131,4 @@ test("harness user copy: inspect_records 原生返回（无 run 封装）也能�
 		assert.equal(COPY.errors.unknownCommand, "这不是本产品提供的操作。");
 			assert.equal(BUILTIN_SLASH_COMMANDS.find((command) => command.name === "copy")?.description, COPY.slash.copy);
 			assert.equal(BUILTIN_SLASH_COMMANDS.find((command) => command.name === "quit")?.description, COPY.slash.quit);
-		});
-
-		test("runtime prompt: 工具描述不含 NVIDIA / AISimulate，短名单不是 SKU 保证", () => {
-			assert.equal(
-				COPY.errors.cloudRecommendRequired,
-				"先向云端问这台机器的先验（短名单或布局），再创建部署计划。",
-			);
-			assert.ok(!COPY.errors.cloudRecommendRequired.includes("NVIDIA"));
-			assert.ok(!COPY.errors.cloudRecommendRequired.includes("Core"));
-			const descriptions = [...Object.values(CLOUD_TOOL_DESCRIPTIONS), ...Object.values(MANAGED_TOOL_DESCRIPTIONS)];
-			for (const text of descriptions) {
-				assert.ok(!/NVIDIA/i.test(text), `tool description leaked NVIDIA: ${text}`);
-				assert.ok(!/AISimulate/i.test(text), `tool description leaked AISimulate: ${text}`);
-				assert.ok(!/aisimulate/i.test(text), `tool description leaked aisimulate: ${text}`);
-				assert.ok(!text.includes("官方保证"), `tool description leaked SKU guarantee: ${text}`);
-				assert.ok(!text.includes("这块卡一定能跑"), `tool description leaked SKU guarantee: ${text}`);
-			}
-			assert.ok(CLOUD_TOOL_DESCRIPTIONS.cloud_recommend.includes("不是某张卡的保证"));
-			assert.ok(CLOUD_TOOL_DESCRIPTIONS.cloud_recommend.includes("显存桶"));
 		});

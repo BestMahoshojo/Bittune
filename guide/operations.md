@@ -20,6 +20,11 @@
 API Key 环境变量由 `bittune configure --api-key-env` 指定；默认名称为
 `BITTUNE_AGENT_LLM_API_KEY`。不要把密钥写入项目文件或 Shell 历史。
 
+同一台机器有多个安装时，在启动 Bittune 的终端运行 `bittune doctor`。用
+`CLI entry` 和 `Agent directory` 区分入口和配置目录。如果认证状态为
+`missing`，核对 `Agent API key environment` 中的变量名，并确认当前进程能继承该变量。
+此处只显示变量名。
+
 旧版本的 `~/.bittune/state/bittune.db` 不会被读取、迁移或改写；Phase 1 的
 Harness 只使用 `~/.bittune/core`。
 
@@ -88,6 +93,23 @@ benchmark_service → compare_results → write_report，随时用 inspect_recor
 Run、Artifact 与事实。用户确认发生在冻结计划与启停受管服务之前，不存在可被
 伪造的 `approved` 字段。
 
+### 部署与调优常见问题
+
+- 如果在 vLLM 的帮助命令中遇到 `Failed to infer device type`，先核对实际使用的
+  Core 版本。当前版本在临时容器中用 `VLLM_TARGET_DEVICE=cpu` 读取帮助，
+  正式服务按冻结计划选择 GPU。无需为读取帮助修改 Docker 的全局默认运行时。
+- 核对参数是否下发时，查看服务记录中的 `engine_args`。例如镜像未列出
+  `--swap-space` 时，计划中的默认值 `swap_space_gib=4` 会保留，启动时会提示省略。
+  指定其他值时，Core 会在启动前报告镜像不支持该参数。
+- 通过 `based_on_plan_id` 新建候选时，`goal` 只记录意图。请复制原计划的完整
+  `serving_spec`，修改目标字段后再传入。仅传部分字段会整体替换服务配置，
+  可能丢掉原有 GPU 选择。冻结前核对草案返回值。
+- `compare_results` 的 `objective` 填一个各组共有的数值指标名，例如
+  `output_tokens_per_second`。写入 `hypothesis` 的成功率和延迟门槛需要单独核验。
+- `export_deliverable` 按 `service_instance_id` 分组导出工作簿或证据包。
+  如需一份跨服务交付件，先创建引用各组结果的报告，再传 `intent=report_bundle`
+  和 `report_id`，省略服务与实测 ID。
+
 ## 确认偏好（Phase 3）
 
 通用工具的执行点策略输出 allow / ask / deny。普通 ask（未知命令兜底、工作区
@@ -101,28 +123,6 @@ Run、Artifact 与事实。用户确认发生在冻结计划与启停受管服�
 
 `bittune doctor` 输出当前确认偏好；受管 freeze/start/stop/recover、依赖准备
 网络写入、经验上传/发送/公开发布始终是独立显式确认。
-
-## 复现公开案例（Phase 3）
-
-从 Cloud Web 案例页下载 `reproduction-intent-*.json` 后：
-
-```bash
-bittune reproduce --file reproduction-intent-case-xxx.json
-```
-
-意图文件只允许固定目标与约束字段；命令、路径、凭证、未知字段和过期文件在
-创建会话前被拒绝。接口本身不包含执行入口，导入后仍回到本机
-inspect → plan（确认、冻结）→ deploy → benchmark 闭环。
-
-## Cloud 与数据边界（Phase 3）
-
-- Cloud 提供先验（目录候选与账号历史）而非事实；`cloud_recommend` 结果标注
-  `account_history`，只有本机 BenchmarkResult 是 measured。
-- 经验上传三步确认：preview（只读预览）→ enqueue（显式确认）→ send（用户
-  明确选择）；Outbox 不回退后台发送，`pending/sending/failed` 不自动重传。
-- Cloud 侧发布状态与传输状态分离；撤回、删除 Cloud 内容与删除账号是三个
-  动作，Local 的 Report/BenchmarkResult/Artifact 永不因 Cloud 操作改写。
-
 
 ## 已有本地模型目录
 
@@ -143,3 +143,17 @@ inspect → plan（确认、冻结）→ deploy → benchmark 闭环。
 不再静默忽略。性能断言由 `metric_claims` 引用实测字段渲染。冻结 workload 中的
 声明值与实际 argv 转发分别记录，未转发项不能描述成已应用。清理完成结论需要
 停止后的检查证据；Core 停止服务后会重新读取该受管容器状态并保存 Artifact。
+
+
+## 本地后台任务
+
+新版CLI通过后台进程管理部署、调优和验收，关闭终端后任务记录保留；任务结束后已部署的服务继续运行。
+
+- `bittune task --help`：任务创建、状态、继续、取消和确认。
+- `bittune security manual|agent|full`：选择手动、代理或完全审批，也可在创建任务时使用 `--approval`。
+- `bittune runtime --help`：服务、API地址、模型对话、显式停止和参数切换。
+- `bittune tune --help`：以选定的受管运行时作为原配置开始调优。
+- `bittune accept --help`：文本规则评测、输出统计和用户费率下的成本估算。
+- `bittune report --help`：查看报告，导出主Markdown与详细证据包，或创建保留来源的新版本。
+
+`--json`返回结构化结果，`--detach`提交后台任务；待确认的动作可使用 `task approve` 继续。任务完成不代表模型服务已停止。
